@@ -1474,6 +1474,36 @@ class GatewayRuntime private constructor(context: Context) {
             .fold({ if (it) "تم حفظ تعديل الرسالة $stage وموعدها." else "لم يتم التعديل؛ تحقق من المعرّف والحالة." },
                 { "تعذر التعديل: ${it.message ?: it.javaClass.simpleName}" }))
     }
+    fun listCampaigns(callback: (String) -> Unit) = worker.execute {
+        callback(runCatching {
+            customers.listCampaigns().joinToString("\\n\\n") { item ->
+                val whenAt = ScheduleCommandParser.displayTime(item.startAt)
+                "الحملة: ${item.name} | ${item.status}\\nID: ${item.id}\\nالاستهداف: ${item.targetGroup.ifBlank { "all" }} | القناة: ${item.channel} | البداية: $whenAt\\nالعملاء: ${item.targetCount} | نشط: ${item.activeCount} | مهتمون: ${item.interestedCount} | إلغاء اشتراك: ${item.optedOutCount}"
+            }.ifBlank { "لا توجد حملات محفوظة." }
+        }.getOrElse { "تعذر تحميل الحملات: ${it.message ?: it.javaClass.simpleName}" })
+    }
+    fun cancelCampaign(id: String, callback: (String) -> Unit) = worker.execute {
+        callback(runCatching { customers.cancelCampaign(id.trim()) }.fold(
+            { if (it) "تم إيقاف الحملة وإلغاء مهامها المجدولة غير المنفذة." else "لم يتم العثور على الحملة." },
+            { "تعذر إيقاف الحملة: ${it.message ?: it.javaClass.simpleName}" },
+        ))
+    }
+    fun createSalesQuoteDraft(draft: SalesQuoteDraft, callback: (String) -> Unit) = worker.execute {
+        callback(runCatching { customers.createSalesQuoteDraft(draft) }.fold(
+            { "تم حفظ مسودة عرض السعر $it. لم يتم إرسالها أو اعتمادها." },
+            { "تعذر حفظ مسودة العرض: ${it.message ?: it.javaClass.simpleName}" },
+        ))
+    }
+    fun listSalesQuoteDrafts(callback: (String) -> Unit) = worker.execute {
+        callback(runCatching {
+            customers.listSalesQuoteDrafts().joinToString("\\n\\n") { d ->
+                "رقم العرض: ${d.text("number")} | الحالة: ${d.text("status")}\\nالعميل: ${d.text("customerName")} | ${d.text("company")} | ${d.text("customerPhone")}\\nالبند: ${d.text("product")} | الكمية: ${d.text("quantity")} ${d.text("unit")}\\nسعر الوحدة: ${d.text("unitPrice")} ${d.text("currency")} | الإجمالي: ${d.text("total")} ${d.text("currency")} | الصلاحية: ${d.int("validityDays")} يوم\\nملاحظات: ${d.text("notes")}"
+            }.ifBlank { "لا توجد مسودات عروض أسعار." }
+        }.getOrElse { "تعذر تحميل عروض الأسعار: ${it.message ?: it.javaClass.simpleName}" })
+    }
+    fun loadSalesAdminLeads(callback: (String) -> Unit) = worker.execute {
+        callback(salesAdminLeadsReport())
+    }
     fun createCampaign(campaign: Campaign, callback: (String) -> Unit = {}) = worker.execute {
         callback(runCatching { customers.createCampaign(campaign) }.getOrElse { "خطأ إنشاء الحملة: ${it.javaClass.simpleName}" })
     }
