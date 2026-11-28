@@ -196,6 +196,11 @@ class GatewayRuntime private constructor(context: Context) {
                     reportCampaignCustomerId?.let { customers.advanceCampaign(it) }
                 }.onFailure { AppLog.w("could not process sales follow-up after call", it) }
                 onAiReport?.invoke(report.telegramMessages())
+                emitTelegramEvent(
+                    "📞 انتهت مكالمة Gemini\nالنتيجة: ${report.cause?.name ?: "غير معروفة"}\n" +
+                        "الرقم: ${report.number?.let { TelegramSimCall.maskNumber(it) } ?: "غير متاح"}\n" +
+                        "المعرف: ${report.callId.ifBlank { "غير متاح" }}"
+                )
                 reportScheduleId?.let { id ->
                     val status = if (report.cause == HangupCause.NORMAL && report.failureDetail.isBlank()) "completed" else "failed"
                     runCatching { customers.updateScheduleStatus(id, status, report.failureDetail.ifBlank { report.cause?.name.orEmpty() }) }
@@ -205,6 +210,11 @@ class GatewayRuntime private constructor(context: Context) {
         },
     )
     @Volatile var onAiReport: ((List<String>) -> Unit)? = null
+    /** Sends non-AI lifecycle events through the already authenticated Telegram session. */
+    @Volatile var onTelegramEvent: ((String) -> Unit)? = null
+    private fun emitTelegramEvent(message: String) {
+        onTelegramEvent?.invoke(message.take(3_800))
+    }
     /** Built-in SIP user agent. */
     @Volatile private var sip: CallEndpoint? = null
     @Volatile private var bridge: CallBridge? = null
@@ -974,15 +984,17 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     fun startCustomerOutreach(customerId: String, firstAt: Long, minDays: Int, maxDays: Int, callback: (String) -> Unit) = outreachWorker.execute {
-        callback(runCatching { customerOutreach.start(customerId.trim(), firstAt, minDays, maxDays) }
-            .fold(
-                onSuccess = { "تم جدولة تسلسل التواصل ${it.id} للعميل ${it.customerId} من ${ScheduleCommandParser.displayTime(it.firstAt)}؛ القنوات المؤهلة فقط ستُرسل مع إعادة فحص الموافقة قبل كل مرحلة." },
-                onFailure = { "تعذر بدء التسلسل: ${it.message ?: it.javaClass.simpleName}" },
-            ))
+        val result = runCatching { customerOutreach.start(customerId.trim(), firstAt, minDays, maxDays) }
+        result.onSuccess { emitTelegramEvent("📨 بدأ تسلسل تواصل صريح.\nالمعرف: ${it.id}\nالعميل: ${it.customerId}\nالموعد الأول: ${ScheduleCommandParser.displayTime(it.firstAt)}\nالفاصل: $minDays إلى $maxDays أيام") }
+        callback(result.fold(
+            onSuccess = { "تم جدولة تسلسل التواصل ${it.id} للعميل ${it.customerId} من ${ScheduleCommandParser.displayTime(it.firstAt)}؛ القنوات المؤهلة فقط ستُرسل مع إعادة فحص الموافقة قبل كل مرحلة." },
+            onFailure = { "تعذر بدء التسلسل: ${it.message ?: it.javaClass.simpleName}" },
+        ))
     }
 
     fun stopCustomerOutreach(sequenceId: String, callback: (String) -> Unit) = outreachWorker.execute {
         val stopped = runCatching { customerOutreach.stop(sequenceId.trim()) }.getOrDefault(false)
+        if (stopped) emitTelegramEvent("🛑 أُوقف تسلسل التواصل.\nالمعرف: ${sequenceId.trim()}")
         callback(if (stopped) "أُوقف تسلسل التواصل. إن كانت نتيجة رسالة خارجية قيد الانتظار، فحالته تحتاج مراجعة ولن يعاد إرسالها تلقائياً." else "لم يمكن إيقاف التسلسل؛ تحقق من المعرف والحالة النهائية.")
     }
 
@@ -1076,15 +1088,18 @@ class GatewayRuntime private constructor(context: Context) {
             if (customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
                 customers.isPhoneOptedOut(schedule.phone)) {
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
+                emitTelegramEvent("⛔ أُلغي اتصال مجدول بسبب منع التواصل أو حظر العميل.\nالمهمة: ${schedule.id}")
                 return@repeat
             }
             if (hasActiveWork()) {
                 customers.deferSchedule(schedule.id.orEmpty(), System.currentTimeMillis() + 60_000L, "gateway busy")
+                emitTelegramEvent("⏳ تأجل اتصال مجدول لأن البوابة مشغولة.\nالمهمة: ${schedule.id}")
                 AppLog.w("scheduled call ${schedule.id} deferred because gateway is busy")
                 return@repeat
             }
             if (settings.geminiApiKey.isBlank() || !cellular.status.ready || !cellular.hasReadySim() || cellular.hasCalls || _health.value.session != null) {
                 customers.deferSchedule(schedule.id.orEmpty(), System.currentTimeMillis() + 60_000L, "call prerequisites are temporarily unavailable")
+                emitTelegramEvent("⚠️ تأجل اتصال مجدول لعدم جاهزية متطلبات الاتصال.\nالمهمة: ${schedule.id}")
                 AppLog.w("scheduled call ${schedule.id} deferred until call prerequisites are ready")
                 return@repeat
             }
@@ -1128,6 +1143,7 @@ class GatewayRuntime private constructor(context: Context) {
                     scheduledCampaignCustomerId = schedule.campaignCustomerId
                 }
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "running")
+                emitTelegramEvent("📞 بدأ تنفيذ اتصال مجدول عبر Gemini.\nالمهمة: ${schedule.id}\nالعميل: ${customer?.name.orEmpty()}")
                 gemini.startOutbound(cellular, normalizedPhone, Party(normalizedPhone, customer?.name?.ifBlank { null }))
                 AppLog.i("scheduled Gemini call started: ${schedule.id}")
             } catch (e: Exception) {
@@ -1138,6 +1154,7 @@ class GatewayRuntime private constructor(context: Context) {
                     }
                 }
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "failed", e.message ?: e.javaClass.simpleName)
+                emitTelegramEvent("❌ فشل بدء اتصال مجدول.\nالمهمة: ${schedule.id}\nالسبب: ${e.message ?: e.javaClass.simpleName}")
                 AppLog.w("scheduled Gemini call failed: ${schedule.id}", e)
             }
         }
@@ -1153,6 +1170,7 @@ class GatewayRuntime private constructor(context: Context) {
             if (customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
                 customers.isPhoneOptedOut(schedule.phone)) {
                 customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
+                emitTelegramEvent("⛔ أُلغيت رسالة SMS مجدولة بسبب منع التواصل أو حظر العميل.\nالمهمة: ${schedule.id}")
                 return@repeat
             }
             if (settings.smsApiKey.isBlank()) {
@@ -1186,6 +1204,7 @@ class GatewayRuntime private constructor(context: Context) {
                 } else schedule.message
                 if (customers.isPhoneOptedOut(normalizedPhone)) {
                     customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "customer opted out before SMS submission")
+                    emitTelegramEvent("⛔ أُلغيت رسالة SMS قبل الإرسال لأن العميل ألغى الاشتراك.\nالمهمة: ${schedule.id}")
                     return@repeat
                 }
                 SmsApiClient(settings.smsApiKey).send(normalizedPhone, finalMessage).getOrThrow()
@@ -1194,9 +1213,11 @@ class GatewayRuntime private constructor(context: Context) {
                     customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "sent")
                     customers.recordOutgoingSms(normalizedPhone, finalMessage, scheduleId = schedule.id.orEmpty())
                 }
+                emitTelegramEvent("✅ تم إرسال SMS المجدول بنجاح.\nالمهمة: ${schedule.id}\nالرقم: ${TelegramSimCall.maskNumber(normalizedPhone)}")
                 AppLog.i("scheduled SMS sent: ${schedule.id}")
             } catch (e: Exception) {
                 customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "failed", e.message ?: e.javaClass.simpleName)
+                emitTelegramEvent("❌ فشل إرسال SMS مجدول.\nالمهمة: ${schedule.id}\nالسبب: ${e.message ?: e.javaClass.simpleName}")
                 AppLog.w("scheduled SMS failed: ${schedule.id}", e)
             }
         }
@@ -1297,10 +1318,12 @@ class GatewayRuntime private constructor(context: Context) {
         FirebaseState.DISCONNECTED -> "مزامنة Firebase متوقفة؛ البيانات محفوظة محلياً في SQLite."
     }
     fun saveCustomer(customer: VoicxCustomer, callback: (String) -> Unit = {}) = worker.execute {
-        callback(runCatching {
+        val result = runCatching {
             val id = customers.upsert(customer)
             customers.findById(id)?.reference ?: id
-        }.getOrElse { "خطأ حفظ العميل: ${it.javaClass.simpleName}" })
+        }
+        result.onSuccess { emitTelegramEvent("👤 تم حفظ بيانات عميل في SQLite.\nالمرجع: $it\nالاسم: ${customer.name}\nالرقم: ${TelegramSimCall.maskNumber(customer.phone)}") }
+        callback(result.getOrElse { "خطأ حفظ العميل: ${it.javaClass.simpleName}" })
     }
 
     /** Generate three personalized messages, persist them, and automatically queue the first at the chosen time. */
@@ -1313,6 +1336,7 @@ class GatewayRuntime private constructor(context: Context) {
             val drafts = smsWriter.createThreeMessages(customer, salesAdminStore.assistantContext())
             val id = customers.createCustomerSmsSequence(customer.id.orEmpty(), firstAt, drafts[0], drafts[1], drafts[2])
             check(customers.activateCustomerSmsSequence(id)) { "تعذر تفعيل موعد الرسالة الأولى" }
+            emitTelegramEvent("💬 أُنشئ تسلسل SMS من ثلاث مراحل للعميل ${customer.name}.\nالمعرف: $id\nموعد المرحلة الأولى: ${ScheduleCommandParser.displayTime(firstAt)}")
             "تم إنشاء الرسائل الثلاث وحفظها للعميل ${customer.name}، وجدولة الأولى تلقائياً.\nالمعرّف: $id\n1) ${drafts[0]}\n2) ${drafts[1]}\n3) ${drafts[2]}\nيمكن تعديل أي رسالة/موعد قبل إرسالها عبر: /sms_sequence_edit $id | المرحلة 1 أو 2 أو 3 | YYYY-MM-DD HH:mm | النص"
         }.getOrElse { "تعذر إعداد رسائل العميل: ${it.message ?: it.javaClass.simpleName}" })
     }
@@ -1341,6 +1365,7 @@ class GatewayRuntime private constructor(context: Context) {
                     failures += "${customer.name.ifBlank { customer.phone }}: ${e.message ?: e.javaClass.simpleName}"
                 }
             }
+            emitTelegramEvent("💬 اكتمل إعداد تسلسلات SMS للمجموعة ${targetGroup.ifBlank { "all" }}.\nجُدولت: $scheduled\nمستثنى لإلغاء الاشتراك: $skipped\nأخطاء: ${failures.size}")
             buildString {
                 append("اكتمل إعداد تسلسلات الرسائل: جُدولت الأولى لـ$scheduled عميل، وتُرك $skipped بسبب إلغاء الاشتراك.")
                 if (failures.isNotEmpty()) append("\nتعذر إعداد ${failures.size}: ${failures.take(8).joinToString("؛ ")}")
@@ -1368,7 +1393,9 @@ class GatewayRuntime private constructor(context: Context) {
                 { "تعذر التعديل: ${it.message ?: it.javaClass.simpleName}" }))
     }
     fun createCampaign(campaign: Campaign, callback: (String) -> Unit = {}) = worker.execute {
-        callback(runCatching { customers.createCampaign(campaign) }.getOrElse { "خطأ إنشاء الحملة: ${it.javaClass.simpleName}" })
+        val result = runCatching { customers.createCampaign(campaign) }
+        result.onSuccess { emitTelegramEvent("📢 تم إنشاء حملة جديدة.\nالاسم: ${campaign.name}\nالمجموعة: ${campaign.targetGroup}\nالقناة: ${campaign.channel}\nالموعد: ${ScheduleCommandParser.displayTime(campaign.startAt)}") }
+        callback(result.getOrElse { "خطأ إنشاء الحملة: ${it.javaClass.simpleName}" })
     }
     fun followUp(phone: String, nextCallAt: Long?, nextSmsAt: Long?, note: String, callback: (String) -> Unit = {}) = worker.execute {
         val cc = customers.latestCampaignCustomer(phone)
@@ -1401,28 +1428,32 @@ class GatewayRuntime private constructor(context: Context) {
         }.getOrElse { "تعذر فلترة العملاء: ${it.message ?: it.javaClass.simpleName}" })
     }
     fun createGroupFromFilter(field: CustomerFilterField, value: String, groupName: String, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching {
+        val result = runCatching {
             val members = customers.addGroupFromFilter(field, value, groupName)
             if (members.isEmpty()) "لم يُنشأ أي تغيير؛ لا توجد نتائج مطابقة للفلتر."
             else {
+                emitTelegramEvent("👥 تم إنشاء/تحديث مجموعة العملاء «${groupName.trim()}»؛ عدد الأعضاء المضافين: ${members.size}.")
                 val rows = members.take(12).joinToString("\n") { "${it.reference} | ${it.name} | ${it.company} | ${it.role}" }
                 "أُضيف ${members.size} عميلاً إلى المجموعة «${groupName.trim()}» دون حذف مجموعاتهم السابقة.\nالترتيب: الشركة ثم الوظيفة ثم الاسم.\n$rows${if (members.size > 12) "\n… و${members.size - 12} آخرون" else ""}"
             }
-        }.getOrElse { "تعذر إنشاء المجموعة: ${it.message ?: it.javaClass.simpleName}" })
+        }
+        callback(result.getOrElse { "تعذر إنشاء المجموعة: ${it.message ?: it.javaClass.simpleName}" })
     }
     fun listCustomerGroups(callback: (String) -> Unit) = worker.execute {
         callback(runCatching { customers.listCustomerGroups().joinToString("\n") { "${it.name} | ${it.memberCount} عميل" } }
             .getOrElse { "تعذر قراءة المجموعات: ${it.message ?: it.javaClass.simpleName}" }.ifBlank { "لا توجد مجموعات للعملاء." })
     }
     fun scheduleGroupCalls(group: String, runAt: Long, note: String, recurrence: String, recurrenceUntil: Long?, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching { customers.scheduleGroupCalls(group, runAt, note, recurrence, recurrenceUntil) }
-            .fold({ batch -> "جُدول ${batch.targetCount} اتصالاً للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
-                { "تعذر جدولة اتصالات المجموعة: ${it.message ?: it.javaClass.simpleName}" }))
+        val result = runCatching { customers.scheduleGroupCalls(group, runAt, note, recurrence, recurrenceUntil) }
+        result.onSuccess { batch -> emitTelegramEvent("👥📞 جُدولت اتصالات المجموعة «$group».\nعدد العملاء: ${batch.targetCount}\nالموعد الأول: ${ScheduleCommandParser.displayTime(runAt)}\nدفعة الإلغاء: ${batch.id}") }
+        callback(result.fold({ batch -> "جُدول ${batch.targetCount} اتصالاً للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
+            { "تعذر جدولة اتصالات المجموعة: ${it.message ?: it.javaClass.simpleName}" }))
     }
     fun scheduleGroupSms(group: String, runAt: Long, message: String, recurrence: String, recurrenceUntil: Long?, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching { customers.scheduleGroupSms(group, runAt, message, recurrence, recurrenceUntil) }
-            .fold({ batch -> "جُدول ${batch.targetCount} رسالة SMS للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
-                { "تعذر جدولة رسائل المجموعة: ${it.message ?: it.javaClass.simpleName}" }))
+        val result = runCatching { customers.scheduleGroupSms(group, runAt, message, recurrence, recurrenceUntil) }
+        result.onSuccess { batch -> emitTelegramEvent("👥💬 جُدولت رسائل SMS للمجموعة «$group».\nعدد العملاء: ${batch.targetCount}\nالموعد الأول: ${ScheduleCommandParser.displayTime(runAt)}\nدفعة الإلغاء: ${batch.id}") }
+        callback(result.fold({ batch -> "جُدول ${batch.targetCount} رسالة SMS للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
+            { "تعذر جدولة رسائل المجموعة: ${it.message ?: it.javaClass.simpleName}" }))
     }
     fun cancelGroupSchedules(batchId: String, callback: (String) -> Unit) = worker.execute {
         callback(runCatching { customers.cancelGroupSchedules(batchId.trim()) }.fold(
@@ -1456,12 +1487,19 @@ class GatewayRuntime private constructor(context: Context) {
                 idempotencyKey = ScheduleCommandParser.manualCallKey(customer.id.orEmpty(), normalized, runAt, note, repeat, recurrenceUntil),
             ))
             val recurrenceText = if (repeat == "none") "مرة واحدة" else "${ScheduleCommandParser.recurrenceLabel(repeat)}${recurrenceUntil?.let { " حتى ${ScheduleCommandParser.displayTime(it)}" } ?: " حتى الإلغاء"}"
+            emitTelegramEvent("📅 جُدول اتصال جديد.\nالمهمة: $id\nالعميل: ${customer.name}\nالموعد: ${ScheduleCommandParser.displayTime(runAt)}\nالتكرار: $recurrenceText")
             "تم حفظ موعد الاتصال $id للعميل ${customer.name.ifBlank { customer.id.orEmpty() }} في ${ScheduleCommandParser.displayTime(runAt)}. التكرار: $recurrenceText. سيُنفذ تلقائياً عند تشغيل البوابة."
         }.getOrElse { "تعذر حفظ موعد الاتصال: ${it.message ?: it.javaClass.simpleName}" })
     }
-    fun cancelCallSchedule(id: String, callback: (Boolean) -> Unit) = worker.execute { callback(runCatching { customers.cancelCallSchedule(id.trim()) }.getOrDefault(false)) }
+    fun cancelCallSchedule(id: String, callback: (Boolean) -> Unit) = worker.execute {
+        val cancelled = runCatching { customers.cancelCallSchedule(id.trim()) }.getOrDefault(false)
+        if (cancelled) emitTelegramEvent("🗑️ أُلغي موعد الاتصال وسلسلته المستقبلية.\nالمهمة: ${id.trim()}")
+        callback(cancelled)
+    }
     fun editCallSchedule(id: String, runAt: Long, note: String, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching { customers.editCallSchedule(id.trim(), runAt, note) }.fold(
+        val edited = runCatching { customers.editCallSchedule(id.trim(), runAt, note) }
+        edited.onSuccess { if (it) emitTelegramEvent("✏️ عُدّل موعد الاتصال.\nالمهمة: $id\nالموعد الجديد: ${ScheduleCommandParser.displayTime(runAt)}") }
+        callback(edited.fold(
             onSuccess = { if (it) "تم تعديل موعد الاتصال $id إلى ${ScheduleCommandParser.displayTime(runAt)}." else "تعذر تعديل الموعد؛ تأكد من المعرف وأن حالته pending وليست قيد التنفيذ." },
             onFailure = { "تعذر تعديل موعد الاتصال: ${it.message ?: it.javaClass.simpleName}" },
         ))
@@ -1502,10 +1540,20 @@ class GatewayRuntime private constructor(context: Context) {
         val sms = customers.listSmsSchedules(50).joinToString("\n") { "SMS | ${it.id} | ${it.phone} | ${ScheduleCommandParser.displayTime(it.runAt)} | ${it.status} | التكرار: ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)} | ${ScheduleCommandParser.compactScheduleText(it.note)} | ${ScheduleCommandParser.compactScheduleText(it.message, 80)}" }
         listOf(calls, sms).filter(String::isNotBlank).joinToString("\n").ifBlank { "لا توجد مواعيد مجدولة" }
     }.getOrElse { "خطأ قراءة الجدولة: ${it.message ?: it.javaClass.simpleName}" }) }
-    fun saveSmsSchedule(schedule: SmsSchedule, callback: (String) -> Unit) = worker.execute { callback(runCatching { customers.saveSmsSchedule(schedule) }.getOrElse { "خطأ جدولة SMS: ${it.javaClass.simpleName}" }) }
-    fun cancelSmsSchedule(id: String, callback: (Boolean) -> Unit) = worker.execute { callback(runCatching { customers.cancelSmsSchedule(id.trim()) }.getOrDefault(false)) }
+    fun saveSmsSchedule(schedule: SmsSchedule, callback: (String) -> Unit) = worker.execute {
+        val result = runCatching { customers.saveSmsSchedule(schedule) }
+        result.onSuccess { emitTelegramEvent("📅 جُدول SMS جديد.\nالمهمة: $it\nالرقم: ${TelegramSimCall.maskNumber(schedule.phone)}\nالموعد: ${ScheduleCommandParser.displayTime(schedule.runAt)}") }
+        callback(result.getOrElse { "خطأ جدولة SMS: ${it.javaClass.simpleName}" })
+    }
+    fun cancelSmsSchedule(id: String, callback: (Boolean) -> Unit) = worker.execute {
+        val cancelled = runCatching { customers.cancelSmsSchedule(id.trim()) }.getOrDefault(false)
+        if (cancelled) emitTelegramEvent("🗑️ أُلغيت رسالة SMS وسلسلتها المستقبلية.\nالمهمة: ${id.trim()}")
+        callback(cancelled)
+    }
     fun editSmsSchedule(id: String, runAt: Long, message: String, note: String, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching { customers.editSmsSchedule(id.trim(), runAt, message, note) }.fold(
+        val edited = runCatching { customers.editSmsSchedule(id.trim(), runAt, message, note) }
+        edited.onSuccess { if (it) emitTelegramEvent("✏️ عُدّل موعد SMS.\nالمهمة: $id\nالموعد الجديد: ${ScheduleCommandParser.displayTime(runAt)}") }
+        callback(edited.fold(
             onSuccess = { if (it) "تم تعديل موعد SMS $id إلى ${ScheduleCommandParser.displayTime(runAt)}." else "تعذر تعديل SMS؛ تأكد من المعرف وأن حالته queued وليست قيد التنفيذ." },
             onFailure = { "تعذر تعديل موعد SMS: ${it.message ?: it.javaClass.simpleName}" },
         ))
@@ -1516,8 +1564,12 @@ class GatewayRuntime private constructor(context: Context) {
             if (customers.isPhoneOptedOut(normalized)) "مرفوض: العميل ألغى الاشتراك وطلب عدم التواصل."
             else SmsApiClient(settings.smsApiKey).send(normalized, message).fold({
                 customers.recordOutgoingSms(normalized, message)
+                emitTelegramEvent("✅ أُرسلت رسالة SMS مباشرة.\nالرقم: ${TelegramSimCall.maskNumber(normalized)}")
                 it
-            }, { "فشل SMS: ${it.message ?: it.javaClass.simpleName}" })
+            }, { error ->
+                emitTelegramEvent("❌ فشل إرسال SMS مباشرة.\nالرقم: ${TelegramSimCall.maskNumber(normalized)}\nالسبب: ${error.message ?: error.javaClass.simpleName}")
+                "فشل SMS: ${error.message ?: error.javaClass.simpleName}"
+            })
         }, { "فشل SMS: ${it.message}" }))
     }
     fun updateSmsApiKey(key: String) = worker.execute { settingsStore.save(settings.copy(smsApiKey = key.trim()).also { _settings.value = it }) }

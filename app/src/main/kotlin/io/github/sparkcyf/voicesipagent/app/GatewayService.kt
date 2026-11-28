@@ -286,6 +286,7 @@ class GatewayService : Service() {
      */
     private fun syncTelegramControl(token: String, allowedUserId: Long) {
         if (!foreground || token.isBlank() || allowedUserId <= 0L) {
+            GatewayRuntime.get(this).onTelegramEvent = null
             telegramClient?.cancelPoll()
             telegramCommandJob?.cancel()
             telegramCommandJob = null
@@ -315,6 +316,11 @@ class GatewayService : Service() {
                 messages.forEach { message ->
                     if (isActive) runCatching { client.sendMessage(allowedUserId, message) }
                 }
+            }
+        }
+        runtime.onTelegramEvent = { message ->
+            scope.launch(Dispatchers.IO) {
+                if (isActive && foreground) runCatching { client.sendMessage(allowedUserId, message) }
             }
         }
         telegramCommandJob = scope.launch {
