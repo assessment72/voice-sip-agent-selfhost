@@ -1,0 +1,239 @@
+package io.github.sparkcyf.voicesipagent.app
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, SETTINGS }
+
+@Composable
+internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(PhaseOnePage.HOME to "الرئيسية", PhaseOnePage.CUSTOMERS to "العملاء",
+            PhaseOnePage.CALLS to "المكالمات", PhaseOnePage.SETTINGS to "الإعدادات").forEach { (p, label) ->
+            if (p == page) Button(onClick = { onPage(p) }, modifier = Modifier.weight(1f)) { Text(label) }
+            else OutlinedButton(onClick = { onPage(p) }, modifier = Modifier.weight(1f)) { Text(label) }
+        }
+    }
+}
+
+@Composable
+internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId: String?,
+    onOpenCustomer: (String) -> Unit, onBack: () -> Unit) {
+    when (page) {
+        PhaseOnePage.HOME -> DashboardPage(rt, onOpenCustomer)
+        PhaseOnePage.CUSTOMERS -> CustomersPage(rt, onOpenCustomer)
+        PhaseOnePage.DETAIL -> CustomerDetailPage(rt, customerId, onBack)
+        PhaseOnePage.CALLS -> CallsPage(rt, onOpenCustomer)
+        PhaseOnePage.SETTINGS -> Unit
+    }
+}
+
+@Composable
+private fun DashboardPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
+    val health by rt.health.collectAsState()
+    var count by remember { mutableStateOf(0L) }
+    var recent by remember { mutableStateOf(emptyList<VoicxCustomer>()) }
+    LaunchedEffect(rt) { withContext(Dispatchers.IO) {
+        count = rt.localDatabaseCustomerCount()
+        recent = rt.localDatabaseCustomerOptions(5, 0)
+    } }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("مركز العمليات", style = MaterialTheme.typography.headlineSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Metric("العملاء", count.toString(), Modifier.weight(1f))
+            Metric("SIP", if (health.sip.ready) "متصل" else "غير جاهز", Modifier.weight(1f))
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("حالة البوابة", style = MaterialTheme.typography.titleMedium)
+                Text(if (health.takeover) "التشغيل مفعّل" else "التشغيل متوقف")
+                Text(health.calls.summary)
+                Text(health.readinessDetail, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Text("أحدث العملاء", style = MaterialTheme.typography.titleMedium)
+        recent.forEach { CustomerCard(it) { it.id?.let(onOpenCustomer) } }
+    }
+}
+
+@Composable
+private fun Metric(label: String, value: String, modifier: Modifier) {
+    Card(modifier) { Column(Modifier.padding(14.dp)) {
+        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(value, style = MaterialTheme.typography.titleLarge)
+    } }
+}
+
+@Composable
+private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var data by remember { mutableStateOf(emptyList<VoicxCustomer>()) }
+    var showAdd by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var message by remember { mutableStateOf("") }
+    LaunchedEffect(query, refresh) {
+        data = withContext(Dispatchers.IO) {
+            if (query.isBlank()) rt.localDatabaseCustomerOptions(100, 0)
+            else rt.searchLocalCustomers(query, 100)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("العملاء", style = MaterialTheme.typography.headlineSmall)
+            Button(onClick = { showAdd = true }) { Text("إضافة عميل") }
+        }
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("بحث بالاسم أو الهاتف أو الشركة") }, singleLine = true)
+        Text("الإجمالي: ${rt.localDatabaseCustomerCount()} • النتائج: ${data.size}", style = MaterialTheme.typography.bodySmall)
+        LazyColumn(Modifier.heightIn(max = 540.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(data, key = { it.id ?: it.phone }) { c -> CustomerCard(c) { c.id?.let(onOpenCustomer) } }
+        }
+        if (message.isNotBlank()) Text(message)
+    }
+    if (showAdd) CustomerForm(null, { showAdd = false }) { c ->
+        rt.saveCustomer(c) { result ->
+            message = if (result.startsWith("خطأ")) result else "تم حفظ العميل بنجاح."
+            showAdd = false
+            refresh++
+        }
+    }
+}
+
+@Composable
+private fun CustomerCard(c: VoicxCustomer, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(c.name.ifBlank { "عميل دون اسم" }, style = MaterialTheme.typography.titleMedium)
+                Text(c.company.ifBlank { c.role }, style = MaterialTheme.typography.bodySmall)
+                Text(c.phone)
+            }
+            Text("التفاصيل ›", color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Unit) {
+    var customer by remember(id) { mutableStateOf<VoicxCustomer?>(null) }
+    var calls by remember(id) { mutableStateOf(emptyList<CallHistoryEntry>()) }
+    var messages by remember(id) { mutableStateOf(emptyList<CustomerMessageEntry>()) }
+    var edit by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    LaunchedEffect(id) { if (!id.isNullOrBlank()) withContext(Dispatchers.IO) {
+        customer = rt.localCustomer(id)
+        customer?.let { calls = rt.localCallHistory(it.phone, 20); messages = rt.localCustomerMessages(it.id.orEmpty(), 20) }
+    } }
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        TextButton(onClick = onBack) { Text("رجوع إلى العملاء") }
+        val c = customer
+        if (c == null) Text("تعذر العثور على العميل.")
+        else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(c.name, style = MaterialTheme.typography.headlineSmall)
+                OutlinedButton(onClick = { edit = true }) { Text("تعديل") }
+            }
+            Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Info("الهاتف", c.phone); Info("الشركة", c.company); Info("الوظيفة", c.role)
+                Info("البريد الشخصي", c.personalEmail); Info("البريد المهني", c.workEmail)
+                Info("المجموعات", c.groups.joinToString("، ")); Info("الملاحظات", c.notes)
+                Info("تعليمات Gemini", c.instructions)
+            } }
+            Text("سجل المكالمات (${calls.size})", style = MaterialTheme.typography.titleMedium)
+            calls.forEach { CallCard(it) }
+            Text("الرسائل (${messages.size})", style = MaterialTheme.typography.titleMedium)
+            messages.forEach { m -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+                Text(if (m.direction == "incoming") "واردة" else "صادرة", style = MaterialTheme.typography.labelMedium)
+                Text(m.body); Text(m.timeLabel, style = MaterialTheme.typography.bodySmall)
+            } } }
+            if (notice.isNotBlank()) Text(notice)
+            if (edit) CustomerForm(c, { edit = false }) { updated ->
+                rt.saveCustomer(updated.copy(id = c.id, createdAt = c.createdAt)) {
+                    notice = if (it.startsWith("خطأ")) it else "تم تحديث بيانات العميل."
+                    customer = updated.copy(id = c.id); edit = false
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Info(label: String, value: String) {
+    if (value.isNotBlank()) Text("${label}: ${value}", style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (VoicxCustomer) -> Unit) {
+    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
+    var phone by remember(initial) { mutableStateOf(initial?.phone.orEmpty()) }
+    var company by remember(initial) { mutableStateOf(initial?.company.orEmpty()) }
+    var role by remember(initial) { mutableStateOf(initial?.role.orEmpty()) }
+    var email by remember(initial) { mutableStateOf(initial?.workEmail.orEmpty()) }
+    var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
+    var instructions by remember(initial) { mutableStateOf(initial?.instructions.orEmpty()) }
+    var error by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest = dismiss, title = { Text(if (initial == null) "إضافة عميل" else "تعديل العميل") },
+        text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            OutlinedTextField(name, { name = it }, label = { Text("اسم العميل") })
+            OutlinedTextField(phone, { phone = it }, label = { Text("رقم الهاتف") })
+            OutlinedTextField(company, { company = it }, label = { Text("الشركة") })
+            OutlinedTextField(role, { role = it }, label = { Text("الوظيفة") })
+            OutlinedTextField(email, { email = it }, label = { Text("البريد المهني") })
+            OutlinedTextField(notes, { notes = it }, label = { Text("ملاحظات") })
+            OutlinedTextField(instructions, { instructions = it }, label = { Text("تعليمات المساعد") })
+            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+        } },
+        confirmButton = { TextButton(onClick = {
+            if (name.isBlank() || phone.isBlank()) error = "الاسم ورقم الهاتف مطلوبان"
+            else save(VoicxCustomer(id = initial?.id, name = name.trim(), phone = phone.trim(), company = company.trim(),
+                role = role.trim(), workEmail = email.trim(), notes = notes.trim(), instructions = instructions.trim(),
+                groups = initial?.groups.orEmpty(), createdAt = initial?.createdAt ?: System.currentTimeMillis(),
+                contactFieldsProvided = true))
+        }) { Text("حفظ") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("إلغاء") } })
+}
+
+@Composable
+private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
+    val health by rt.health.collectAsState()
+    var calls by remember { mutableStateOf(emptyList<CallHistoryEntry>()) }
+    LaunchedEffect(rt) { withContext(Dispatchers.IO) { calls = rt.localCallHistory(null, 100) } }
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Text("المكالمات وسجلها", style = MaterialTheme.typography.headlineSmall)
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp)) {
+            Text("المكالمات الحالية", style = MaterialTheme.typography.titleMedium)
+            Text(health.calls.summary); Text(health.session ?: "لا توجد مكالمة نشطة")
+        } }
+        Text("السجل التاريخي (${calls.size})", style = MaterialTheme.typography.titleMedium)
+        calls.forEach { item ->
+            CallCard(item) {
+                with(rt) {
+                    searchLocalCustomers(item.phone, 1).firstOrNull()?.id?.let(onOpenCustomer)
+                }
+            }
+        }
+        if (calls.isEmpty()) Text("لا توجد مكالمات محفوظة بعد.")
+    }
+}
+
+@Composable
+private fun CallCard(item: CallHistoryEntry, onCustomer: (() -> Unit)? = null) {
+    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(item.name.ifBlank { item.phone.ifBlank { "مكالمة" } }, style = MaterialTheme.typography.titleMedium)
+        if (item.phone.isNotBlank()) Text(item.phone)
+        Text("النتيجة: ${item.cause.ifBlank { "غير محددة" }}")
+        if (item.startedAt > 0) Text("بدأت: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(item.startedAt))}", style = MaterialTheme.typography.bodySmall)
+        if (item.inputText.isNotBlank()) Text("ملخص العميل: ${item.inputText.take(250)}", style = MaterialTheme.typography.bodySmall)
+        if (onCustomer != null && item.phone.isNotBlank()) TextButton(onClick = onCustomer) { Text("فتح ملف العميل") }
+    } }
+}
