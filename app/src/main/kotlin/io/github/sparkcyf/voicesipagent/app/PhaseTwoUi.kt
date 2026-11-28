@@ -82,11 +82,13 @@ private fun GeminiManagementPage(rt: GatewayRuntime) {
     var speechRate by remember(settings.geminiSpeechRate) { mutableStateOf(settings.geminiSpeechRate) }
     var result by remember { mutableStateOf("") }
     var firstInstruction by remember { mutableStateOf("") }
-    var followInstruction by remember { mutableStateOf("") }
+    var reminderInstruction by remember { mutableStateOf("") }
+    var busyInstruction by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         rt.loadCallInstructionTemplates { templates ->
             firstInstruction = templates["first"].orEmpty()
-            followInstruction = templates["followup"].orEmpty()
+            reminderInstruction = templates["reminder"].orEmpty()
+            busyInstruction = templates["busy_retry"].orEmpty()
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -111,8 +113,10 @@ private fun GeminiManagementPage(rt: GatewayRuntime) {
         PhaseTwoCard("تعليمات المكالمات") {
             OutlinedTextField(firstInstruction, { firstInstruction = it }, Modifier.fillMaxWidth(), label = { Text("تعليمات المكالمة الأولى") }, minLines = 3)
             Button(onClick = { rt.saveCallInstructionTemplate("first", firstInstruction) { result = it } }) { Text("حفظ تعليمات المكالمة الأولى") }
-            OutlinedTextField(followInstruction, { followInstruction = it }, Modifier.fillMaxWidth(), label = { Text("تعليمات المتابعة") }, minLines = 3)
-            Button(onClick = { rt.saveCallInstructionTemplate("followup", followInstruction) { result = it } }) { Text("حفظ تعليمات المتابعة") }
+            OutlinedTextField(reminderInstruction, { reminderInstruction = it }, Modifier.fillMaxWidth(), label = { Text("تعليمات التذكير") }, minLines = 3)
+            Button(onClick = { rt.saveCallInstructionTemplate("reminder", reminderInstruction) { result = it } }) { Text("حفظ تعليمات التذكير") }
+            OutlinedTextField(busyInstruction, { busyInstruction = it }, Modifier.fillMaxWidth(), label = { Text("تعليمات إعادة الاتصال عند الانشغال") }, minLines = 3)
+            Button(onClick = { rt.saveCallInstructionTemplate("busy_retry", busyInstruction) { result = it } }) { Text("حفظ تعليمات إعادة الاتصال") }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
     }
