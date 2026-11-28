@@ -813,17 +813,23 @@ class GatewayRuntime private constructor(context: Context) {
                 if (session.endedAtMs != null) {
                     val inboundLeg = session.inbound
                     val outboundLeg = session.outbound
-                    if (inboundLeg.kind == "sip" || outboundLeg?.kind == "sip") {
+                    val source = when {
+                        inboundLeg.kind == "sip" || outboundLeg?.kind == "sip" -> "sip"
+                        inboundLeg.kind == "gemini" || outboundLeg?.kind == "gemini" -> "ai"
+                        else -> ""
+                    }
+                    if (source.isNotBlank()) {
                         val phone = inboundLeg.remote.number ?: outboundLeg?.remote?.number.orEmpty()
                         if (phone.isNotBlank()) runCatching {
-                            customers.recordSipBridgeCall(
+                            customers.recordBridgeCall(
                                 phone = phone,
                                 direction = inboundLeg.direction.name,
                                 startedAt = session.startedAtMs,
                                 endedAt = session.endedAtMs ?: System.currentTimeMillis(),
                                 cause = (inboundLeg.endCause ?: outboundLeg?.endCause)?.name ?: "ENDED",
+                                source = source,
                             )
-                        }.onFailure { AppLog.w("could not persist SIP call history", it) }
+                        }.onFailure { AppLog.w("could not persist bridge call history", it) }
                     }
                     if (!cellular.hasCalls) applyDeferredChanges()
                 }
