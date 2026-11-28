@@ -373,7 +373,7 @@ data class CustomerMessageEntry(
     val timeLabel: String get() = if (time > 0L) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)) else ""
 }
 
-data class VoicxCustomer(val id: String? = null, val phone: String, val name: String, val role: String = "", val company: String = "", val instructions: String = "", val notes: String = "", val groups: List<String> = emptyList(), val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(), val personalEmail: String = "", val workEmail: String = "", val phoneHasWhatsApp: Boolean = false, val emailContactConsent: Boolean = false, val whatsappContactConsent: Boolean = false, val contactFieldsProvided: Boolean = false) {
+data class VoicxCustomer(val id: String? = null, val phone: String, val name: String, val role: String = "", val company: String = "", val instructions: String = "", val notes: String = "", val groups: List<String> = emptyList(), val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(), val personalEmail: String = "", val workEmail: String = "", val phoneHasWhatsApp: Boolean = false, val emailContactConsent: Boolean = false, val whatsappContactConsent: Boolean = false, val contactFieldsProvided: Boolean = false, val activity: String = "", val location: String = "", val fuelNeed: String = "", val dailyConsumption: String = "", val monthlyConsumption: String = "", val expectedSupplyAt: String = "", val profileSource: String = "manual") {
     /** Human-readable command identifier; the UUID remains the internal SQLite key. */
     val reference: String get() = CustomerDirectoryPolicy.reference(this)
 }
@@ -464,6 +464,13 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "phoneHasWhatsApp" to contact.phoneHasWhatsApp,
             "emailContactConsent" to contact.emailContactConsent,
             "whatsappContactConsent" to contact.whatsappContactConsent,
+            "activity" to c.activity.trim().take(160),
+            "location" to c.location.trim().take(240),
+            "fuelNeed" to c.fuelNeed.trim().take(1000),
+            "dailyConsumption" to c.dailyConsumption.trim().take(120),
+            "monthlyConsumption" to c.monthlyConsumption.trim().take(120),
+            "expectedSupplyAt" to c.expectedSupplyAt.trim().take(120),
+            "profileSource" to c.profileSource.trim().take(120).ifBlank { "manual" },
         ))
         id
     }
@@ -479,7 +486,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         db.allPage("customers", limit, offset).mapNotNull(::from)
     fun customerCount(): Long = db.count("customers")
     fun findByPhone(phone: String): VoicxCustomer? = query("customers") { it.text("phone") == phone.trim() }.firstOrNull()?.let(::from)
-    fun search(q: String, limit: Int = 20): List<VoicxCustomer> { val s = q.trim().lowercase(); return query("customers").mapNotNull(::from).filter { s.isBlank() || listOf(it.phone, it.name, it.company, it.personalEmail, it.workEmail).any { v -> v.lowercase().contains(s) } }.take(limit.coerceIn(1, 50)) }
+    fun search(q: String, limit: Int = 20): List<VoicxCustomer> { val s = q.trim().lowercase(); return query("customers").mapNotNull(::from).filter { s.isBlank() || listOf(it.phone, it.name, it.company, it.personalEmail, it.workEmail, it.activity, it.location, it.fuelNeed).any { v -> v.lowercase().contains(s) } }.take(limit.coerceIn(1, 50)) }
     fun filterCustomers(field: CustomerFilterField, value: String, limit: Int = 30): List<VoicxCustomer> {
         require(value.isNotBlank()) { "نص الفلترة مطلوب" }
         return CustomerDirectoryPolicy.sort(query("customers").mapNotNull(::from)
@@ -1409,7 +1416,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
 
     private fun scheduleFrom(d: LocalDocument) = CallSchedule(d.id, d.text("customerId"), d.text("phone"), d.long("runAt"), d.text("status"), d.text("note"), d.nullableText("campaignId"), d.nullableText("campaignCustomerId"), d.nullableText("idempotencyKey"), d.int("attempts"), d.text("recurrence").ifBlank { "none" }, d.long("recurrenceUntil").takeIf { it > 0L }, d.nullableText("recurrenceSeriesId"))
     private fun smsScheduleFrom(d: LocalDocument) = SmsSchedule(d.id, d.text("customerId"), d.text("phone"), d.long("runAt"), d.text("message"), d.text("status"), d.nullableText("campaignId"), d.text("note"), d.nullableText("campaignCustomerId"), d.nullableText("idempotencyKey"), d.int("attempts"), d.text("recurrence").ifBlank { "none" }, d.long("recurrenceUntil").takeIf { it > 0L }, d.nullableText("recurrenceSeriesId"))
-    private fun from(d: LocalDocument): VoicxCustomer? = VoicxCustomer(d.id, d.text("phone"), d.text("name"), d.text("role"), d.text("company"), d.text("instructions"), d.text("notes"), d.strings("groups"), d.long("createdAt"), d.long("updatedAt"), CustomerContactPolicy.emailOrEmpty(d.text("personalEmail")), CustomerContactPolicy.emailOrEmpty(d.text("workEmail")), d.boolean("phoneHasWhatsApp"), d.boolean("emailContactConsent"), d.boolean("whatsappContactConsent"))
+    private fun from(d: LocalDocument): VoicxCustomer? = VoicxCustomer(d.id, d.text("phone"), d.text("name"), d.text("role"), d.text("company"), d.text("instructions"), d.text("notes"), d.strings("groups"), d.long("createdAt"), d.long("updatedAt"), CustomerContactPolicy.emailOrEmpty(d.text("personalEmail")), CustomerContactPolicy.emailOrEmpty(d.text("workEmail")), d.boolean("phoneHasWhatsApp"), d.boolean("emailContactConsent"), d.boolean("whatsappContactConsent"), activity = d.text("activity"), location = d.text("location"), fuelNeed = d.text("fuelNeed"), dailyConsumption = d.text("dailyConsumption"), monthlyConsumption = d.text("monthlyConsumption"), expectedSupplyAt = d.text("expectedSupplyAt"), profileSource = d.text("profileSource").ifBlank { "legacy/unknown" })
 }
 
 internal class SmsApiClient(private val apiKey: String, private val endpoint: String = "https://adasms-standalone.vercel.app/api/sms/send") {
