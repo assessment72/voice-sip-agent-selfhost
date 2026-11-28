@@ -222,11 +222,12 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
     var direction by remember { mutableStateOf("all") }
     LaunchedEffect(rt) { withContext(Dispatchers.IO) { calls = rt.localCallHistory(null, 200) } }
     val visible = calls.filter { item ->
+        val sourceMatches = source == "all" || item.source == source
         val directionValue = item.direction.lowercase()
         val directionMatches = direction == "all" ||
             (direction == "inbound" && directionValue in setOf("inbound", "incoming", "in", "واردة", "وارد")) ||
             (direction == "outbound" && directionValue in setOf("outbound", "outgoing", "out", "صادرة", "صادر"))
-        directionMatches
+        sourceMatches && directionMatches
     }
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text("المكالمات وسجلها", style = MaterialTheme.typography.headlineSmall)
@@ -247,11 +248,10 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
             FilterChip(selected = direction == "outbound", onClick = { direction = "outbound" }, label = { Text("صادرة") })
         }
         Text("السجل (${visible.size})", style = MaterialTheme.typography.titleMedium)
-        if (source == "sip") {
-            Text("لا توجد سجلات مكالمات SIP محفوظة في مصدر السجل الحالي. لن نعرض سجلات Gemini على أنها SIP.")
-        } else if (visible.isEmpty()) {
-            Text(if (direction == "all") "لا توجد مكالمات ذكاء اصطناعي محفوظة بعد."
-                else "لا توجد سجلات تحمل اتجاه هذه المكالمة. السجلات القديمة قد لا تحتوي على حقل الاتجاه.")
+        if (visible.isEmpty()) {
+            Text(if (source == "sip") "لا توجد مكالمات SIP محفوظة بعد."
+                else if (source == "ai") "لا توجد مكالمات ذكاء اصطناعي محفوظة بعد."
+                else "لا توجد مكالمات محفوظة حسب عوامل التصفية المحددة.")
         } else {
             visible.forEach { item ->
                 CallCard(item) { rt.searchLocalCustomers(item.phone, 1).firstOrNull()?.id?.let(onOpenCustomer) }
