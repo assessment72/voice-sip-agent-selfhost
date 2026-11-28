@@ -1133,11 +1133,22 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         ))
         report.number?.let(::findByPhone)?.id?.let { addMemory(it, "نتيجة مكالمة ${report.endedAt}: ${report.cause?.name ?: "NORMAL"}\n${report.conversationTranscript.ifBlank { report.outputText }}", "gemini_call") }
     }
-    /** Persist a completed SIP bridge session separately from Gemini call reports. */
-    fun recordSipBridgeCall(phone: String, direction: String, startedAt: Long, endedAt: Long, cause: String) {
+    /** Persist bridge call direction and source; enrich an existing Gemini report when possible. */
+    fun recordBridgeCall(phone: String, direction: String, startedAt: Long, endedAt: Long, cause: String, source: String) {
+        require(source == "sip" || source == "ai")
         val normalized = PhoneNumberNormalizer.normalizeYemen(phone)
+        val existing = query("call_summaries") { it.text("phone") == normalized || it.text("phone") == phone }
+            .filter { kotlin.math.abs(it.long("startedAt") - startedAt) <= 120_000L }
+            .minByOrNull { kotlin.math.abs(it.long("startedAt") - startedAt) }
+        if (existing != null) {
+            save("call_summaries", existing.id, mapOf(
+                "source" to source,
+                "direction" to direction.lowercase(Locale.ROOT),
+            ))
+            return
+        }
         val customer = findByPhone(normalized)
-        db.patch("call_summaries", UUID.randomUUID().toString(), mapOf(
+        save("call_summaries", UUID.randomUUID().toString(), mapOf(
             "phone" to normalized,
             "name" to customer?.name.orEmpty(),
             "company" to customer?.company.orEmpty(),
@@ -1146,7 +1157,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "endedAt" to endedAt,
             "inputText" to "",
             "outputText" to "",
-            "source" to "sip",
+            "source" to source,
             "direction" to direction.lowercase(Locale.ROOT),
             "createdAt" to endedAt,
         ))
