@@ -1316,6 +1316,64 @@ class GatewayRuntime private constructor(context: Context) {
         FirebaseState.ERROR -> "مزامنة Firebase غير متاحة: ${firebaseStore.lastError}. البيانات المحلية SQLite ما زالت تعمل."
         FirebaseState.DISCONNECTED -> "مزامنة Firebase متوقفة؛ البيانات محفوظة محلياً في SQLite."
     }
+    /** Import JSON customer records without replacing any existing customer. */
+    fun importCustomersJson(uri: Uri, callback: (String) -> Unit = {}) = worker.execute {
+        callback(runCatching {
+            val raw = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: error("تعذر فتح ملف JSON")
+            val trimmed = raw.trim()
+            require(trimmed.isNotEmpty()) { "ملف JSON فارغ" }
+            val entries = if (trimmed.startsWith("[")) org.json.JSONArray(trimmed) else {
+                val root = org.json.JSONObject(trimmed)
+                root.optJSONArray("customers") ?: root.optJSONArray("clients") ?: org.json.JSONArray().put(root)
+            }
+            var imported = 0
+            var skippedExisting = 0
+            var skippedInvalid = 0
+            val seen = mutableSetOf<String>()
+            fun value(obj: org.json.JSONObject, vararg keys: String): String {
+                keys.forEach { key ->
+                    val v = obj.opt(key)
+                    if (v != null && v != org.json.JSONObject.NULL) {
+                        val s = v.toString().trim()
+                        if (s.isNotBlank()) return s
+                    }
+                }
+                return ""
+            }
+            for (index in 0 until entries.length()) {
+                val obj = entries.optJSONObject(index)
+                if (obj == null) { skippedInvalid++; continue }
+                val phone = value(obj, "phone", "mobile", "number", "رقم الهاتف", "الهاتف")
+                val name = value(obj, "name", "customerName", "الاسم", "اسم العميل")
+                if (phone.isBlank() || name.isBlank()) { skippedInvalid++; continue }
+                val normalized = PhoneNumberNormalizer.normalizeYemen(phone)
+                if (!seen.add(normalized) || customers.findByPhone(normalized) != null) {
+                    skippedExisting++
+                    continue
+                }
+                customers.upsert(VoicxCustomer(
+                    phone = normalized, name = name,
+                    role = value(obj, "role", "job", "الوظيفة", "المسمى الوظيفي"),
+                    company = value(obj, "company", "organization", "الشركة", "المؤسسة"),
+                    personalEmail = value(obj, "personalEmail", "personal_email", "البريد الشخصي"),
+                    workEmail = value(obj, "workEmail", "work_email", "email", "البريد المهني", "البريد"),
+                    notes = value(obj, "notes", "note", "ملاحظات"),
+                    instructions = value(obj, "instructions", "assistantInstructions", "تعليمات المساعد"),
+                    groups = (obj.optJSONArray("groups") ?: obj.optJSONArray("المجموعات"))?.let { a ->
+                        (0 until a.length()).mapNotNull { a.optString(it).trim().takeIf(String::isNotBlank) }
+                    } ?: emptyList(),
+                    phoneHasWhatsApp = obj.optBoolean("phoneHasWhatsApp", false),
+                    emailContactConsent = obj.optBoolean("emailContactConsent", false),
+                    whatsappContactConsent = obj.optBoolean("whatsappContactConsent", false),
+                    contactFieldsProvided = true,
+                ))
+                imported++
+            }
+            "اكتمل الاستيراد: أُضيف $imported عميل، وتُخطّي $skippedExisting رقم مكرر أو موجود مسبقاً، ورُفض $skippedInvalid سجل غير صالح."
+        }.getOrElse { "فشل استيراد JSON: ${it.message ?: it.javaClass.simpleName}" })
+    }
+
     fun saveCustomer(customer: VoicxCustomer, callback: (String) -> Unit = {}) = worker.execute {
         callback(runCatching {
             val id = customers.upsert(customer)
