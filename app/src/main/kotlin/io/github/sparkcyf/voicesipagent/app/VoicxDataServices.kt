@@ -365,6 +365,7 @@ data class CallHistoryEntry(
     val phone: String, val name: String, val company: String, val cause: String,
     val startedAt: Long, val endedAt: Long, val inputText: String, val outputText: String,
     val direction: String = "",
+    val source: String = "ai",
 )
 data class CustomerMessageEntry(
     val direction: String, val body: String, val time: Long,
@@ -1132,13 +1133,33 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         ))
         report.number?.let(::findByPhone)?.id?.let { addMemory(it, "نتيجة مكالمة ${report.endedAt}: ${report.cause?.name ?: "NORMAL"}\n${report.conversationTranscript.ifBlank { report.outputText }}", "gemini_call") }
     }
+    /** Persist a completed SIP bridge session separately from Gemini call reports. */
+    fun recordSipBridgeCall(phone: String, direction: String, startedAt: Long, endedAt: Long, cause: String) {
+        val normalized = PhoneNumberNormalizer.normalizeYemen(phone)
+        val customer = findByPhone(normalized)
+        db.patch("call_summaries", UUID.randomUUID().toString(), mapOf(
+            "phone" to normalized,
+            "name" to customer?.name.orEmpty(),
+            "company" to customer?.company.orEmpty(),
+            "cause" to cause,
+            "startedAt" to startedAt,
+            "endedAt" to endedAt,
+            "inputText" to "",
+            "outputText" to "",
+            "source" to "sip",
+            "direction" to direction.lowercase(Locale.ROOT),
+            "createdAt" to endedAt,
+        ))
+    }
+
     fun listCallHistory(phone: String? = null, limit: Int = 50): List<CallHistoryEntry> =
         query("call_summaries") { phone.isNullOrBlank() || it.text("phone") == phone.trim() }
             .sortedByDescending { it.long("endedAt") }
             .take(limit.coerceIn(1, 200))
             .map { d -> CallHistoryEntry(d.text("phone"), d.text("name"), d.text("company"),
                 d.text("cause"), d.long("startedAt"), d.long("endedAt"), d.text("inputText"), d.text("outputText"),
-                d.text("direction").ifBlank { d.text("callDirection") }) }
+                d.text("direction").ifBlank { d.text("callDirection") },
+                d.text("source").ifBlank { "ai" }) }
 
     fun listCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         query("customer_messages") { it.text("customerId") == customerId }
