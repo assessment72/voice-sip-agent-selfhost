@@ -176,6 +176,7 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
     var phone by remember(initial) { mutableStateOf(initial?.phone.orEmpty()) }
     var company by remember(initial) { mutableStateOf(initial?.company.orEmpty()) }
     var role by remember(initial) { mutableStateOf(initial?.role.orEmpty()) }
+    var personalEmail by remember(initial) { mutableStateOf(initial?.personalEmail.orEmpty()) }
     var email by remember(initial) { mutableStateOf(initial?.workEmail.orEmpty()) }
     var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
     var instructions by remember(initial) { mutableStateOf(initial?.instructions.orEmpty()) }
@@ -186,6 +187,7 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
             OutlinedTextField(phone, { phone = it }, label = { Text("رقم الهاتف") })
             OutlinedTextField(company, { company = it }, label = { Text("الشركة") })
             OutlinedTextField(role, { role = it }, label = { Text("الوظيفة") })
+            OutlinedTextField(personalEmail, { personalEmail = it }, label = { Text("البريد الشخصي") })
             OutlinedTextField(email, { email = it }, label = { Text("البريد المهني") })
             OutlinedTextField(notes, { notes = it }, label = { Text("ملاحظات") })
             OutlinedTextField(instructions, { instructions = it }, label = { Text("تعليمات المساعد") })
@@ -194,9 +196,12 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
         confirmButton = { TextButton(onClick = {
             if (name.isBlank() || phone.isBlank()) error = "الاسم ورقم الهاتف مطلوبان"
             else save(VoicxCustomer(id = initial?.id, name = name.trim(), phone = phone.trim(), company = company.trim(),
-                role = role.trim(), workEmail = email.trim(), notes = notes.trim(), instructions = instructions.trim(),
-                groups = initial?.groups.orEmpty(), createdAt = initial?.createdAt ?: System.currentTimeMillis(),
-                contactFieldsProvided = true))
+                role = role.trim(), personalEmail = personalEmail.trim(), workEmail = email.trim(),
+                phoneHasWhatsApp = initial?.phoneHasWhatsApp ?: false,
+                emailContactConsent = initial?.emailContactConsent ?: false,
+                whatsappContactConsent = initial?.whatsappContactConsent ?: false,
+                notes = notes.trim(), instructions = instructions.trim(), groups = initial?.groups.orEmpty(),
+                createdAt = initial?.createdAt ?: System.currentTimeMillis(), contactFieldsProvided = true))
         }) { Text("حفظ") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("إلغاء") } })
 }
