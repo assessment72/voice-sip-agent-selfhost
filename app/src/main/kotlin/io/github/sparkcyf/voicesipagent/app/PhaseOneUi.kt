@@ -228,7 +228,7 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
                 createdAt = initial?.createdAt ?: System.currentTimeMillis(), contactFieldsProvided = true,
                 activity = activity.trim(), location = location.trim(), fuelNeed = fuelNeed.trim(),
                 dailyConsumption = dailyConsumption.trim(), monthlyConsumption = monthlyConsumption.trim(),
-                expectedSupplyAt = expectedSupplyAt.trim(), profileSource = if (initial == null) "manual" else initial.profileSource))
+                expectedSupplyAt = expectedSupplyAt.trim(), profileSource = if (initial == null) "manual" else "manual_correction"))
         }) { Text("حفظ") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("إلغاء") } })
 }
