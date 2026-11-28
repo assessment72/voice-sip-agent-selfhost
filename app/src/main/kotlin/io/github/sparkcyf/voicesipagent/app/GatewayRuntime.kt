@@ -1422,28 +1422,32 @@ class GatewayRuntime private constructor(context: Context) {
         }.getOrElse { "تعذر فلترة العملاء: ${it.message ?: it.javaClass.simpleName}" })
     }
     fun createGroupFromFilter(field: CustomerFilterField, value: String, groupName: String, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching {
+        val result = runCatching {
             val members = customers.addGroupFromFilter(field, value, groupName)
             if (members.isEmpty()) "لم يُنشأ أي تغيير؛ لا توجد نتائج مطابقة للفلتر."
             else {
+                emitTelegramEvent("👥 تم إنشاء/تحديث مجموعة العملاء «${groupName.trim()}»؛ عدد الأعضاء المضافين: ${members.size}.")
                 val rows = members.take(12).joinToString("\n") { "${it.reference} | ${it.name} | ${it.company} | ${it.role}" }
                 "أُضيف ${members.size} عميلاً إلى المجموعة «${groupName.trim()}» دون حذف مجموعاتهم السابقة.\nالترتيب: الشركة ثم الوظيفة ثم الاسم.\n$rows${if (members.size > 12) "\n… و${members.size - 12} آخرون" else ""}"
             }
-        }.getOrElse { "تعذر إنشاء المجموعة: ${it.message ?: it.javaClass.simpleName}" })
+        }
+        callback(result.getOrElse { "تعذر إنشاء المجموعة: ${it.message ?: it.javaClass.simpleName}" })
     }
     fun listCustomerGroups(callback: (String) -> Unit) = worker.execute {
         callback(runCatching { customers.listCustomerGroups().joinToString("\n") { "${it.name} | ${it.memberCount} عميل" } }
             .getOrElse { "تعذر قراءة المجموعات: ${it.message ?: it.javaClass.simpleName}" }.ifBlank { "لا توجد مجموعات للعملاء." })
     }
     fun scheduleGroupCalls(group: String, runAt: Long, note: String, recurrence: String, recurrenceUntil: Long?, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching { customers.scheduleGroupCalls(group, runAt, note, recurrence, recurrenceUntil) }
-            .fold({ batch -> "جُدول ${batch.targetCount} اتصالاً للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
-                { "تعذر جدولة اتصالات المجموعة: ${it.message ?: it.javaClass.simpleName}" }))
+        val result = runCatching { customers.scheduleGroupCalls(group, runAt, note, recurrence, recurrenceUntil) }
+        result.onSuccess { batch -> emitTelegramEvent("👥📞 جُدولت اتصالات المجموعة «$group».\nعدد العملاء: ${batch.targetCount}\nالموعد الأول: ${ScheduleCommandParser.displayTime(runAt)}\nدفعة الإلغاء: ${batch.id}") }
+        callback(result.fold({ batch -> "جُدول ${batch.targetCount} اتصالاً للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
+            { "تعذر جدولة اتصالات المجموعة: ${it.message ?: it.javaClass.simpleName}" }))
     }
     fun scheduleGroupSms(group: String, runAt: Long, message: String, recurrence: String, recurrenceUntil: Long?, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching { customers.scheduleGroupSms(group, runAt, message, recurrence, recurrenceUntil) }
-            .fold({ batch -> "جُدول ${batch.targetCount} رسالة SMS للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
-                { "تعذر جدولة رسائل المجموعة: ${it.message ?: it.javaClass.simpleName}" }))
+        val result = runCatching { customers.scheduleGroupSms(group, runAt, message, recurrence, recurrenceUntil) }
+        result.onSuccess { batch -> emitTelegramEvent("👥💬 جُدولت رسائل SMS للمجموعة «$group».\nعدد العملاء: ${batch.targetCount}\nالموعد الأول: ${ScheduleCommandParser.displayTime(runAt)}\nدفعة الإلغاء: ${batch.id}") }
+        callback(result.fold({ batch -> "جُدول ${batch.targetCount} رسالة SMS للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
+            { "تعذر جدولة رسائل المجموعة: ${it.message ?: it.javaClass.simpleSimpleName}" }))
     }
     fun cancelGroupSchedules(batchId: String, callback: (String) -> Unit) = worker.execute {
         callback(runCatching { customers.cancelGroupSchedules(batchId.trim()) }.fold(
@@ -1477,6 +1481,7 @@ class GatewayRuntime private constructor(context: Context) {
                 idempotencyKey = ScheduleCommandParser.manualCallKey(customer.id.orEmpty(), normalized, runAt, note, repeat, recurrenceUntil),
             ))
             val recurrenceText = if (repeat == "none") "مرة واحدة" else "${ScheduleCommandParser.recurrenceLabel(repeat)}${recurrenceUntil?.let { " حتى ${ScheduleCommandParser.displayTime(it)}" } ?: " حتى الإلغاء"}"
+            emitTelegramEvent("📅 جُدول اتصال جديد.\nالمهمة: $id\nالعميل: ${customer.name}\nالموعد: ${ScheduleCommandParser.displayTime(runAt)}\nالتكرار: $recurrenceText")
             "تم حفظ موعد الاتصال $id للعميل ${customer.name.ifBlank { customer.id.orEmpty() }} في ${ScheduleCommandParser.displayTime(runAt)}. التكرار: $recurrenceText. سيُنفذ تلقائياً عند تشغيل البوابة."
         }.getOrElse { "تعذر حفظ موعد الاتصال: ${it.message ?: it.javaClass.simpleName}" })
     }
