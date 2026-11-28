@@ -88,7 +88,7 @@ class MainActivity : DialerRoleActivity() {
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 val message by roleMessage.collectAsState()
-                Scaffold { pad -> Screen(runtime, Modifier.padding(pad), ::requestDialer, ::switchDialer,
+                Scaffold { pad -> PhaseOneShell(runtime, Modifier.padding(pad), ::requestDialer, ::switchDialer,
                     ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message) }
             }
         }
@@ -96,7 +96,7 @@ class MainActivity : DialerRoleActivity() {
 }
 
 @Composable
-private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> Unit, switchDialer: () -> Unit,
+internal fun LegacySettingsScreen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> Unit, switchDialer: () -> Unit,
     chooseDialer: () -> Unit, cancelDialer: () -> Unit, setTakeover: (Boolean) -> Unit, roleMessage: String) {
     val h by rt.health.collectAsState()
     val log by AppLog.tail.collectAsState()

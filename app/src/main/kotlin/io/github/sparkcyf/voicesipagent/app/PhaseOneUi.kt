@@ -8,9 +8,61 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun PhaseOneShell(
+    rt: GatewayRuntime,
+    modifier: Modifier,
+    requestDialer: () -> Unit,
+    switchDialer: () -> Unit,
+    chooseDialer: () -> Unit,
+    cancelDialer: () -> Unit,
+    setTakeover: (Boolean) -> Unit,
+    roleMessage: String,
+) {
+    val settings by rt.settingsFlow.collectAsState()
+    currentUiLang = UiLang.of(settings.uiLanguage)
+    var page by remember { mutableStateOf(PhaseOnePage.HOME) }
+    var selectedCustomerId by remember { mutableStateOf<String?>(null) }
+    CompositionLocalProvider(LocalLayoutDirection provides if (currentUiLang == UiLang.AR) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+    Column(modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text("Voicx", style = MaterialTheme.typography.titleLarge)
+            PhaseOneNavigation(page) { next ->
+                page = next
+                if (next != PhaseOnePage.DETAIL) selectedCustomerId = null
+            }
+        }
+        if (page == PhaseOnePage.SETTINGS) {
+            LegacySettingsScreen(
+                rt, Modifier.weight(1f), requestDialer, switchDialer,
+                chooseDialer, cancelDialer, setTakeover, roleMessage,
+            )
+        } else {
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                PhaseOneContent(
+                    rt = rt,
+                    page = page,
+                    customerId = selectedCustomerId,
+                    onOpenCustomer = { id ->
+                        selectedCustomerId = id
+                        page = PhaseOnePage.DETAIL
+                    },
+                    onBack = { page = PhaseOnePage.CUSTOMERS },
+                )
+            }
+        }
+    }
+    }
+}
 
 internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, SETTINGS }
 
@@ -42,14 +94,17 @@ private fun DashboardPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     val health by rt.health.collectAsState()
     var count by remember { mutableStateOf(0L) }
     var recent by remember { mutableStateOf(emptyList<VoicxCustomer>()) }
+    var recentCalls by remember { mutableStateOf(emptyList<CallHistoryEntry>()) }
     LaunchedEffect(rt) { withContext(Dispatchers.IO) {
         count = rt.localDatabaseCustomerCount()
         recent = rt.localDatabaseCustomerOptions(5, 0)
+        recentCalls = rt.localCallHistory(null, 5)
     } }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("مركز العمليات", style = MaterialTheme.typography.headlineSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Metric("العملاء", count.toString(), Modifier.weight(1f))
+            Metric("آخر المكالمات", recentCalls.size.toString(), Modifier.weight(1f))
             Metric("SIP", if (health.sip.ready) "متصل" else "غير جاهز", Modifier.weight(1f))
         }
         Card(Modifier.fillMaxWidth()) {
@@ -62,6 +117,8 @@ private fun DashboardPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
         }
         Text("أحدث العملاء", style = MaterialTheme.typography.titleMedium)
         recent.forEach { CustomerCard(it) { it.id?.let(onOpenCustomer) } }
+        Text("آخر المكالمات", style = MaterialTheme.typography.titleMedium)
+        recentCalls.forEach { item -> CallCard(item) }
     }
 }
 
