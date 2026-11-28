@@ -456,7 +456,9 @@ internal object CampaignPolicy {
         }
     }
 
-    fun isCancellable(status: String): Boolean = status !in setOf("cancelled", "completed")
+    fun mayAdvance(status: String): Boolean = status !in setOf("cancelled", "completed")
+
+    fun isCancellable(status: String): Boolean = mayAdvance(status)
 }
 
 internal object SalesQuotePolicy {
@@ -477,7 +479,6 @@ internal object SalesQuotePolicy {
 
     fun isValidValidityDays(days: Int): Boolean = days in 1..90
 
-    fun mayAdvanceCampaign(status: String): Boolean = status !in setOf("cancelled", "completed")
 }
 
 internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
@@ -1494,7 +1495,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             it.text("campaignId") == campaignId && it.text("status") == "queued"
         }.minByOrNull { it.int("sequence") } ?: return@transaction
         val campaign = read("campaigns", campaignId) ?: return@transaction
-        if (campaign.text("status") == "cancelled") return@transaction
+        if (!CampaignPolicy.mayAdvance(campaign.text("status"))) return@transaction
         val at = System.currentTimeMillis()
         val customerId = next.text("customerId")
         val phone = next.text("phone")
