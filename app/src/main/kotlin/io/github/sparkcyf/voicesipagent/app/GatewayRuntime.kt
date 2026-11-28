@@ -1485,9 +1485,15 @@ class GatewayRuntime private constructor(context: Context) {
             "تم حفظ موعد الاتصال $id للعميل ${customer.name.ifBlank { customer.id.orEmpty() }} في ${ScheduleCommandParser.displayTime(runAt)}. التكرار: $recurrenceText. سيُنفذ تلقائياً عند تشغيل البوابة."
         }.getOrElse { "تعذر حفظ موعد الاتصال: ${it.message ?: it.javaClass.simpleName}" })
     }
-    fun cancelCallSchedule(id: String, callback: (Boolean) -> Unit) = worker.execute { callback(runCatching { customers.cancelCallSchedule(id.trim()) }.getOrDefault(false)) }
+    fun cancelCallSchedule(id: String, callback: (Boolean) -> Unit) = worker.execute {
+        val cancelled = runCatching { customers.cancelCallSchedule(id.trim()) }.getOrDefault(false)
+        if (cancelled) emitTelegramEvent("🗑️ أُلغي موعد الاتصال وسلسلته المستقبلية.\nالمهمة: ${id.trim()}")
+        callback(cancelled)
+    }
     fun editCallSchedule(id: String, runAt: Long, note: String, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching { customers.editCallSchedule(id.trim(), runAt, note) }.fold(
+        val edited = runCatching { customers.editCallSchedule(id.trim(), runAt, note) }
+        edited.onSuccess { if (it) emitTelegramEvent("✏️ عُدّل موعد الاتصال.\nالمهمة: $id\nالموعد الجديد: ${ScheduleCommandParser.displayTime(runAt)}") }
+        callback(edited.fold(
             onSuccess = { if (it) "تم تعديل موعد الاتصال $id إلى ${ScheduleCommandParser.displayTime(runAt)}." else "تعذر تعديل الموعد؛ تأكد من المعرف وأن حالته pending وليست قيد التنفيذ." },
             onFailure = { "تعذر تعديل موعد الاتصال: ${it.message ?: it.javaClass.simpleName}" },
         ))
@@ -1528,10 +1534,20 @@ class GatewayRuntime private constructor(context: Context) {
         val sms = customers.listSmsSchedules(50).joinToString("\n") { "SMS | ${it.id} | ${it.phone} | ${ScheduleCommandParser.displayTime(it.runAt)} | ${it.status} | التكرار: ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)} | ${ScheduleCommandParser.compactScheduleText(it.note)} | ${ScheduleCommandParser.compactScheduleText(it.message, 80)}" }
         listOf(calls, sms).filter(String::isNotBlank).joinToString("\n").ifBlank { "لا توجد مواعيد مجدولة" }
     }.getOrElse { "خطأ قراءة الجدولة: ${it.message ?: it.javaClass.simpleName}" }) }
-    fun saveSmsSchedule(schedule: SmsSchedule, callback: (String) -> Unit) = worker.execute { callback(runCatching { customers.saveSmsSchedule(schedule) }.getOrElse { "خطأ جدولة SMS: ${it.javaClass.simpleName}" }) }
-    fun cancelSmsSchedule(id: String, callback: (Boolean) -> Unit) = worker.execute { callback(runCatching { customers.cancelSmsSchedule(id.trim()) }.getOrDefault(false)) }
+    fun saveSmsSchedule(schedule: SmsSchedule, callback: (String) -> Unit) = worker.execute {
+        val result = runCatching { customers.saveSmsSchedule(schedule) }
+        result.onSuccess { emitTelegramEvent("📅 جُدول SMS جديد.\nالمهمة: $it\nالرقم: ${TelegramSimCall.maskNumber(schedule.phone)}\nالموعد: ${ScheduleCommandParser.displayTime(schedule.runAt)}") }
+        callback(result.getOrElse { "خطأ جدولة SMS: ${it.javaClass.simpleName}" })
+    }
+    fun cancelSmsSchedule(id: String, callback: (Boolean) -> Unit) = worker.execute {
+        val cancelled = runCatching { customers.cancelSmsSchedule(id.trim()) }.getOrDefault(false)
+        if (cancelled) emitTelegramEvent("🗑️ أُلغيت رسالة SMS وسلسلتها المستقبلية.\nالمهمة: ${id.trim()}")
+        callback(cancelled)
+    }
     fun editSmsSchedule(id: String, runAt: Long, message: String, note: String, callback: (String) -> Unit) = worker.execute {
-        callback(runCatching { customers.editSmsSchedule(id.trim(), runAt, message, note) }.fold(
+        val edited = runCatching { customers.editSmsSchedule(id.trim(), runAt, message, note) }
+        edited.onSuccess { if (it) emitTelegramEvent("✏️ عُدّل موعد SMS.\nالمهمة: $id\nالموعد الجديد: ${ScheduleCommandParser.displayTime(runAt)}") }
+        callback(edited.fold(
             onSuccess = { if (it) "تم تعديل موعد SMS $id إلى ${ScheduleCommandParser.displayTime(runAt)}." else "تعذر تعديل SMS؛ تأكد من المعرف وأن حالته queued وليست قيد التنفيذ." },
             onFailure = { "تعذر تعديل موعد SMS: ${it.message ?: it.javaClass.simpleName}" },
         ))
@@ -1542,8 +1558,12 @@ class GatewayRuntime private constructor(context: Context) {
             if (customers.isPhoneOptedOut(normalized)) "مرفوض: العميل ألغى الاشتراك وطلب عدم التواصل."
             else SmsApiClient(settings.smsApiKey).send(normalized, message).fold({
                 customers.recordOutgoingSms(normalized, message)
+                emitTelegramEvent("✅ أُرسلت رسالة SMS مباشرة.\nالرقم: ${TelegramSimCall.maskNumber(normalized)}")
                 it
-            }, { "فشل SMS: ${it.message ?: it.javaClass.simpleName}" })
+            }, { error ->
+                emitTelegramEvent("❌ فشل إرسال SMS مباشرة.\nالرقم: ${TelegramSimCall.maskNumber(normalized)}\nالسبب: ${error.message ?: error.javaClass.simpleName}")
+                "فشل SMS: ${error.message ?: error.javaClass.simpleName}"
+            })
         }, { "فشل SMS: ${it.message}" }))
     }
     fun updateSmsApiKey(key: String) = worker.execute { settingsStore.save(settings.copy(smsApiKey = key.trim()).also { _settings.value = it }) }
