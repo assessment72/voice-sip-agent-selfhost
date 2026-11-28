@@ -876,9 +876,10 @@ class GatewayRuntime private constructor(context: Context) {
         settingsStore.save(updated); _settings.value = updated
     }
 
-    fun updateGoogleSheetsSettings(spreadsheetId: String, accessToken: String = settings.googleSheetsAccessToken) = worker.execute {
+    fun updateGoogleSheetsSettings(spreadsheetId: String, accessToken: String = settings.googleSheetsAccessToken, callback: (String) -> Unit = {}) = worker.execute {
         val updated = settings.copy(googleSheetsSpreadsheetId = spreadsheetId.trim(), googleSheetsAccessToken = accessToken.trim())
         settingsStore.save(updated); _settings.value = updated
+        callback("Google Sheets settings saved")
     }
 
     fun logGoogleSheetsCommand(command: String, arguments: String, userId: Long, status: String, result: String = "", error: String = "") {
