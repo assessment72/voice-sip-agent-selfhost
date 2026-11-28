@@ -361,6 +361,16 @@ internal data class LocalDocument(val id: String, val data: JSONObject) {
     } ?: emptyList()
 }
 
+data class CallHistoryEntry(
+    val phone: String, val name: String, val company: String, val cause: String,
+    val startedAt: Long, val endedAt: Long, val inputText: String, val outputText: String,
+)
+data class CustomerMessageEntry(
+    val direction: String, val body: String, val time: Long,
+) {
+    val timeLabel: String get() = if (time > 0L) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)) else ""
+}
+
 data class VoicxCustomer(val id: String? = null, val phone: String, val name: String, val role: String = "", val company: String = "", val instructions: String = "", val notes: String = "", val groups: List<String> = emptyList(), val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(), val personalEmail: String = "", val workEmail: String = "", val phoneHasWhatsApp: Boolean = false, val emailContactConsent: Boolean = false, val whatsappContactConsent: Boolean = false, val contactFieldsProvided: Boolean = false) {
     /** Human-readable command identifier; the UUID remains the internal SQLite key. */
     val reference: String get() = CustomerDirectoryPolicy.reference(this)
@@ -1121,6 +1131,20 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         ))
         report.number?.let(::findByPhone)?.id?.let { addMemory(it, "نتيجة مكالمة ${report.endedAt}: ${report.cause?.name ?: "NORMAL"}\n${report.conversationTranscript.ifBlank { report.outputText }}", "gemini_call") }
     }
+    fun listCallHistory(phone: String? = null, limit: Int = 50): List<CallHistoryEntry> =
+        query("call_summaries") { phone.isNullOrBlank() || it.text("phone") == phone.trim() }
+            .sortedByDescending { it.long("endedAt") }
+            .take(limit.coerceIn(1, 200))
+            .map { d -> CallHistoryEntry(d.text("phone"), d.text("name"), d.text("company"),
+                d.text("cause"), d.long("startedAt"), d.long("endedAt"), d.text("inputText"), d.text("outputText")) }
+
+    fun listCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
+        query("customer_messages") { it.text("customerId") == customerId }
+            .sortedByDescending { maxOf(it.long("receivedAt"), it.long("sentAt"), it.long("createdAt")) }
+            .take(limit.coerceIn(1, 200))
+            .map { d -> CustomerMessageEntry(d.text("direction"), d.text("body"),
+                maxOf(d.long("receivedAt"), d.long("sentAt"), d.long("createdAt"))) }
+
     fun listSchedules(limit: Int = 20) = query("call_schedules")
         .map(::scheduleFrom)
         .filter { ScheduleCommandParser.isDisplayableSchedule(it.phone, it.runAt) }
