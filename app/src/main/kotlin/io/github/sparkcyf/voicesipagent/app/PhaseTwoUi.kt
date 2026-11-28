@@ -215,7 +215,7 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
             Button(onClick = {
                 val at = runAt
                 if (customerId.isBlank() || phone.isBlank() || message.isBlank() || at == null) result = "أكمل بيانات العميل والرسالة وحدد الموعد."
-                else rt.saveSmsSchedule(SmsSchedule(customerId = customerId, phone = phone, runAt = at, message = message, note = note)) { result = it }
+                else if (at <= System.currentTimeMillis()) result = "موعد الإرسال يجب أن يكون في المستقبل."\n                else rt.saveSmsSchedule(SmsSchedule(customerId = customerId, phone = phone, runAt = at, message = message, note = note)) { result = it }
             }) { Text("حفظ رسالة مجدولة") }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
