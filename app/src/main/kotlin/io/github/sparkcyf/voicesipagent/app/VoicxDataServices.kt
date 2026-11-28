@@ -364,6 +364,7 @@ internal data class LocalDocument(val id: String, val data: JSONObject) {
 data class CallHistoryEntry(
     val phone: String, val name: String, val company: String, val cause: String,
     val startedAt: Long, val endedAt: Long, val inputText: String, val outputText: String,
+    val direction: String = "",
 )
 data class CustomerMessageEntry(
     val direction: String, val body: String, val time: Long,
@@ -1136,7 +1137,8 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             .sortedByDescending { it.long("endedAt") }
             .take(limit.coerceIn(1, 200))
             .map { d -> CallHistoryEntry(d.text("phone"), d.text("name"), d.text("company"),
-                d.text("cause"), d.long("startedAt"), d.long("endedAt"), d.text("inputText"), d.text("outputText")) }
+                d.text("cause"), d.long("startedAt"), d.long("endedAt"), d.text("inputText"), d.text("outputText"),
+                d.text("direction").ifBlank { d.text("callDirection") }) }
 
     fun listCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         query("customer_messages") { it.text("customerId") == customerId }
