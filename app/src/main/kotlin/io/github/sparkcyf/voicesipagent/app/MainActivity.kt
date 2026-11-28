@@ -86,7 +86,16 @@ class MainActivity : DialerRoleActivity() {
         val runtime = GatewayRuntime.get(this)
         GatewayService.start(this)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme(
+                primary = Color(0xFF8AB4D6), secondary = Color(0xFF63C7B8),
+                tertiary = Color(0xFFFFC078), background = Color(0xFF101923),
+                surface = Color(0xFF172431), surfaceVariant = Color(0xFF263746),
+            ) else lightColorScheme(
+                primary = Color(0xFF173B57), onPrimary = Color(0xFFFFFFFF),
+                secondary = Color(0xFF087F78), onSecondary = Color(0xFFFFFFFF),
+                tertiary = Color(0xFFB56A2A), background = Color(0xFFF3F6F9),
+                surface = Color(0xFFFFFFFF), surfaceVariant = Color(0xFFE6EDF2),
+            )) {
                 val message by roleMessage.collectAsState()
                 Scaffold { pad -> Screen(runtime, Modifier.padding(pad), ::requestDialer, ::switchDialer,
                     ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message) }
