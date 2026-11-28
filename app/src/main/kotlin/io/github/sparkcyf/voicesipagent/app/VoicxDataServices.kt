@@ -441,6 +441,24 @@ internal object SalesCallDispositionPolicy {
 
 internal data class SalesQuoteAmounts(val quantity: String, val unitPrice: String, val total: String)
 
+internal object CampaignPolicy {
+    private val supportedChannels = setOf("call", "sms", "call_sms")
+
+    fun validate(campaign: Campaign) {
+        require(campaign.name.isNotBlank()) { "اسم الحملة مطلوب" }
+        require(campaign.name.length <= 120) { "اسم الحملة طويل جداً" }
+        require(campaign.startAt > 0L) { "موعد بدء الحملة غير صالح" }
+        require(campaign.targetGroup.length <= 120) { "اسم المجموعة طويل جداً" }
+        require(campaign.channel in supportedChannels) { "قناة الحملة غير مدعومة" }
+        require(campaign.smsTemplate.length <= 1000) { "نص الرسالة أطول من المسموح" }
+        if (campaign.channel in setOf("sms", "call_sms")) {
+            require(campaign.smsTemplate.isNotBlank()) { "نص SMS مطلوب لهذه القناة" }
+        }
+    }
+
+    fun isCancellable(status: String): Boolean = status !in setOf("cancelled", "completed")
+}
+
 internal object SalesQuotePolicy {
     fun calculateAmounts(quantityText: String, unitPriceText: String): SalesQuoteAmounts {
         val quantity = quantityText.trim().toBigDecimalOrNull() ?: error("الكمية يجب أن تكون رقماً صحيحاً")
@@ -1303,7 +1321,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     fun cancelCampaign(id: String): Boolean = db.transaction {
         if (id.isBlank()) return@transaction false
         val campaign = read("campaigns", id) ?: return@transaction false
-        if (!SalesQuotePolicy.mayAdvanceCampaign(campaign.text("status"))) return@transaction true
+        if (!CampaignPolicy.isCancellable(campaign.text("status"))) return@transaction false
         save("campaigns", id, mapOf("status" to "cancelled", "updatedAt" to System.currentTimeMillis()))
         query("call_schedules") { it.text("campaignId") == id && it.text("status") == "pending" }
             .forEach { save("call_schedules", it.id, mapOf("status" to "cancelled", "error" to "campaign cancelled")) }
@@ -1342,7 +1360,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     fun listSalesQuoteDrafts(limit: Int = 50): List<LocalDocument> =
         query("sales_quote_drafts").sortedByDescending { it.long("createdAt") }.take(limit.coerceIn(1, 100))
 
-    fun createCampaign(c: Campaign): String = db.transaction {
+    fun createCampaign(c: Campaign): String = db.transaction {\n        CampaignPolicy.validate(c);
         val id = idOrNew(c.id)
         // Replaying a caller-supplied campaign ID is a no-op; never reset member outcomes.
         if (c.id?.isNotBlank() == true && read("campaigns", id) != null) return@transaction id
