@@ -984,15 +984,17 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     fun startCustomerOutreach(customerId: String, firstAt: Long, minDays: Int, maxDays: Int, callback: (String) -> Unit) = outreachWorker.execute {
-        callback(runCatching { customerOutreach.start(customerId.trim(), firstAt, minDays, maxDays) }
-            .fold(
-                onSuccess = { "تم جدولة تسلسل التواصل ${it.id} للعميل ${it.customerId} من ${ScheduleCommandParser.displayTime(it.firstAt)}؛ القنوات المؤهلة فقط ستُرسل مع إعادة فحص الموافقة قبل كل مرحلة." },
-                onFailure = { "تعذر بدء التسلسل: ${it.message ?: it.javaClass.simpleName}" },
-            ))
+        val result = runCatching { customerOutreach.start(customerId.trim(), firstAt, minDays, maxDays) }
+        result.onSuccess { emitTelegramEvent("📨 بدأ تسلسل تواصل صريح.\nالمعرف: ${it.id}\nالعميل: ${it.customerId}\nالموعد الأول: ${ScheduleCommandParser.displayTime(it.firstAt)}\nالفاصل: $minDays إلى $maxDays أيام") }
+        callback(result.fold(
+            onSuccess = { "تم جدولة تسلسل التواصل ${it.id} للعميل ${it.customerId} من ${ScheduleCommandParser.displayTime(it.firstAt)}؛ القنوات المؤهلة فقط ستُرسل مع إعادة فحص الموافقة قبل كل مرحلة." },
+            onFailure = { "تعذر بدء التسلسل: ${it.message ?: it.javaClass.simpleName}" },
+        ))
     }
 
     fun stopCustomerOutreach(sequenceId: String, callback: (String) -> Unit) = outreachWorker.execute {
         val stopped = runCatching { customerOutreach.stop(sequenceId.trim()) }.getOrDefault(false)
+        if (stopped) emitTelegramEvent("🛑 أُوقف تسلسل التواصل.\nالمعرف: ${sequenceId.trim()}")
         callback(if (stopped) "أُوقف تسلسل التواصل. إن كانت نتيجة رسالة خارجية قيد الانتظار، فحالته تحتاج مراجعة ولن يعاد إرسالها تلقائياً." else "لم يمكن إيقاف التسلسل؛ تحقق من المعرف والحالة النهائية.")
     }
 
