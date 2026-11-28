@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -205,6 +203,7 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
     var runAt by remember { mutableStateOf<Long?>(null) }
     var sequenceAt by remember { mutableStateOf<Long?>(null) }
     var sequenceReport by remember { mutableStateOf("اضغط تحديث لعرض تسلسلات الرسائل.") }
+    var cancelSmsId by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PhaseTwoCard("جدولة رسالة SMS") {
