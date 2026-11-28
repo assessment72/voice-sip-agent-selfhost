@@ -30,6 +30,22 @@ class SalesQuotePolicyTest {
         assertFalse(SalesQuotePolicy.isSupportedCurrency("EUR"))
     }
 
+    @Test fun quoteValidityMustBeBetweenOneAndNinetyDays() {
+        assertTrue(SalesQuotePolicy.isValidValidityDays(1))
+        assertTrue(SalesQuotePolicy.isValidValidityDays(90))
+        assertFalse(SalesQuotePolicy.isValidValidityDays(0))
+        assertFalse(SalesQuotePolicy.isValidValidityDays(91))
+    }
+
+    @Test fun campaignValidationRejectsInvalidChannelAndMissingSmsTemplate() {
+        val valid = Campaign(name = "اختبار", startAt = 1_800_000_000_000L, channel = "call")
+        CampaignPolicy.validate(valid)
+        assertTrue(runCatching { CampaignPolicy.validate(valid.copy(name = " ")) }.isFailure)
+        assertTrue(runCatching { CampaignPolicy.validate(valid.copy(channel = "email")) }.isFailure)
+        assertTrue(runCatching { CampaignPolicy.validate(valid.copy(channel = "sms")) }.isFailure)
+        assertTrue(runCatching { CampaignPolicy.validate(valid.copy(channel = "call_sms", smsTemplate = "عرض توريد")) }.isSuccess)
+    }
+
     @Test fun cancelledCampaignCannotScheduleAnotherStage() {
         assertFalse(SalesQuotePolicy.mayAdvanceCampaign("cancelled"))
         assertFalse(SalesQuotePolicy.mayAdvanceCampaign("completed"))
