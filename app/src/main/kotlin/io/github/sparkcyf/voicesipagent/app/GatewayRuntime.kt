@@ -1447,7 +1447,7 @@ class GatewayRuntime private constructor(context: Context) {
         val result = runCatching { customers.scheduleGroupSms(group, runAt, message, recurrence, recurrenceUntil) }
         result.onSuccess { batch -> emitTelegramEvent("👥💬 جُدولت رسائل SMS للمجموعة «$group».\nعدد العملاء: ${batch.targetCount}\nالموعد الأول: ${ScheduleCommandParser.displayTime(runAt)}\nدفعة الإلغاء: ${batch.id}") }
         callback(result.fold({ batch -> "جُدول ${batch.targetCount} رسالة SMS للمجموعة «$group» بالترتيب، وبين كل عميل دقيقة. تخطّي ${batch.skippedOptOut} لإلغاء التواصل.\nدفعة الإلغاء: ${batch.id}\nالتكرار: ${ScheduleCommandParser.recurrenceDescription(recurrence, recurrenceUntil)}" },
-            { "تعذر جدولة رسائل المجموعة: ${it.message ?: it.javaClass.simpleSimpleName}" }))
+            { "تعذر جدولة رسائل المجموعة: ${it.message ?: it.javaClass.simpleName}" }))
     }
     fun cancelGroupSchedules(batchId: String, callback: (String) -> Unit) = worker.execute {
         callback(runCatching { customers.cancelGroupSchedules(batchId.trim()) }.fold(
