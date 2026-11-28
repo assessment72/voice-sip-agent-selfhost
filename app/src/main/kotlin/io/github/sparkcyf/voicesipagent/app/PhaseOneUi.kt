@@ -266,6 +266,7 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
 @Composable
 private fun CallCard(item: CallHistoryEntry, onCustomer: (() -> Unit)? = null) {
     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(if (item.source == "sip") "مكالمة SIP" else "مكالمة الذكاء الاصطناعي", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         Text(item.name.ifBlank { item.phone.ifBlank { "مكالمة" } }, style = MaterialTheme.typography.titleMedium)
         if (item.phone.isNotBlank()) Text(item.phone)
         Text("النتيجة: ${item.cause.ifBlank { "غير محددة" }}")
