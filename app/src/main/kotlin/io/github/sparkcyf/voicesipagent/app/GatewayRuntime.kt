@@ -1318,10 +1318,12 @@ class GatewayRuntime private constructor(context: Context) {
         FirebaseState.DISCONNECTED -> "مزامنة Firebase متوقفة؛ البيانات محفوظة محلياً في SQLite."
     }
     fun saveCustomer(customer: VoicxCustomer, callback: (String) -> Unit = {}) = worker.execute {
-        callback(runCatching {
+        val result = runCatching {
             val id = customers.upsert(customer)
             customers.findById(id)?.reference ?: id
-        }.getOrElse { "خطأ حفظ العميل: ${it.javaClass.simpleName}" })
+        }
+        result.onSuccess { emitTelegramEvent("👤 تم حفظ بيانات عميل في SQLite.\nالمرجع: $it\nالاسم: ${customer.name}\nالرقم: ${TelegramSimCall.maskNumber(customer.phone)}") }
+        callback(result.getOrElse { "خطأ حفظ العميل: ${it.javaClass.simpleName}" })
     }
 
     /** Generate three personalized messages, persist them, and automatically queue the first at the chosen time. */
@@ -1334,6 +1336,7 @@ class GatewayRuntime private constructor(context: Context) {
             val drafts = smsWriter.createThreeMessages(customer, salesAdminStore.assistantContext())
             val id = customers.createCustomerSmsSequence(customer.id.orEmpty(), firstAt, drafts[0], drafts[1], drafts[2])
             check(customers.activateCustomerSmsSequence(id)) { "تعذر تفعيل موعد الرسالة الأولى" }
+            emitTelegramEvent("💬 أُنشئ تسلسل SMS من ثلاث مراحل للعميل ${customer.name}.\nالمعرف: $id\nموعد المرحلة الأولى: ${ScheduleCommandParser.displayTime(firstAt)}")
             "تم إنشاء الرسائل الثلاث وحفظها للعميل ${customer.name}، وجدولة الأولى تلقائياً.\nالمعرّف: $id\n1) ${drafts[0]}\n2) ${drafts[1]}\n3) ${drafts[2]}\nيمكن تعديل أي رسالة/موعد قبل إرسالها عبر: /sms_sequence_edit $id | المرحلة 1 أو 2 أو 3 | YYYY-MM-DD HH:mm | النص"
         }.getOrElse { "تعذر إعداد رسائل العميل: ${it.message ?: it.javaClass.simpleName}" })
     }
@@ -1362,6 +1365,7 @@ class GatewayRuntime private constructor(context: Context) {
                     failures += "${customer.name.ifBlank { customer.phone }}: ${e.message ?: e.javaClass.simpleName}"
                 }
             }
+            emitTelegramEvent("💬 اكتمل إعداد تسلسلات SMS للمجموعة ${targetGroup.ifBlank { "all" }}.\nجُدولت: $scheduled\nمستثنى لإلغاء الاشتراك: $skipped\nأخطاء: ${failures.size}")
             buildString {
                 append("اكتمل إعداد تسلسلات الرسائل: جُدولت الأولى لـ$scheduled عميل، وتُرك $skipped بسبب إلغاء الاشتراك.")
                 if (failures.isNotEmpty()) append("\nتعذر إعداد ${failures.size}: ${failures.take(8).joinToString("؛ ")}")
