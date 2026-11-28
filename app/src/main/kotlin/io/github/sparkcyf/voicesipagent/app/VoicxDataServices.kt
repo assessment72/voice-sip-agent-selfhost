@@ -379,6 +379,8 @@ data class VoicxCustomer(val id: String? = null, val phone: String, val name: St
 }
 data class Campaign(val id: String? = null, val name: String, val startAt: Long, val timezone: String = java.time.ZoneId.systemDefault().id, val targetGroup: String = "", val channel: String = "call_sms", val smsTemplate: String = "", val status: String = "queued", val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis())
 data class CampaignCustomer(val id: String? = null, val campaignId: String, val customerId: String, val phone: String, val sequence: Int, val status: String = "queued", val attempts: Int = 0, val lastCallAt: Long? = null, val lastSmsAt: Long? = null, val nextCallAt: Long? = null, val nextSmsAt: Long? = null, val lastOutcome: String = "", val followUpNote: String = "", val interestedAt: Long? = null, val adminAt: Long? = null, val pausedAt: Long? = null, val optedOutAt: Long? = null, val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis())
+data class CampaignOverview(val id: String, val name: String, val startAt: Long, val targetGroup: String, val channel: String, val status: String, val targetCount: Int, val activeCount: Int, val interestedCount: Int, val optedOutCount: Int)
+data class SalesQuoteDraft(val id: String = "", val number: String = "", val customerPhone: String, val customerName: String, val company: String = "", val product: String, val quantity: String, val unit: String, val unitPrice: String, val currency: String, val validityDays: Int = 7, val notes: String = "")
 data class CallSchedule(val id: String? = null, val customerId: String, val phone: String, val runAt: Long, val status: String = "pending", val note: String = "", val campaignId: String? = null, val campaignCustomerId: String? = null, val idempotencyKey: String? = null, val attempts: Int = 0, val recurrence: String = "none", val recurrenceUntil: Long? = null, val recurrenceSeriesId: String? = null)
 data class SmsSchedule(val id: String? = null, val customerId: String = "", val phone: String, val runAt: Long, val message: String, val status: String = "queued", val campaignId: String? = null, val note: String = "", val campaignCustomerId: String? = null, val idempotencyKey: String? = null, val attempts: Int = 0, val recurrence: String = "none", val recurrenceUntil: Long? = null, val recurrenceSeriesId: String? = null)
 data class CustomerSmsSequence(val id: String, val customerId: String, val phone: String, val firstAt: Long, val secondAt: Long, val thirdAt: Long, val firstMessage: String, val secondMessage: String, val thirdMessage: String, val status: String, val firstSentAt: Long = 0L, val secondSentAt: Long = 0L, val thirdSentAt: Long = 0L)
@@ -435,6 +437,45 @@ internal object SalesCallDispositionPolicy {
         if (cause == io.github.sparkcyf.voicesipagent.voice.HangupCause.NORMAL) return SalesCallDisposition.REMINDER
         return SalesCallDisposition.NO_FOLLOW_UP
     }
+}
+
+internal data class SalesQuoteAmounts(val quantity: String, val unitPrice: String, val total: String)
+
+internal object CampaignPolicy {
+    private val supportedChannels = setOf("call", "sms", "call_sms")
+
+    fun validate(campaign: Campaign) {
+        require(campaign.name.isNotBlank()) { "اسم الحملة مطلوب" }
+        require(campaign.name.length <= 120) { "اسم الحملة طويل جداً" }
+        require(campaign.startAt > 0L) { "موعد بدء الحملة غير صالح" }
+        require(campaign.targetGroup.length <= 120) { "اسم المجموعة طويل جداً" }
+        require(campaign.channel in supportedChannels) { "قناة الحملة غير مدعومة" }
+        require(campaign.smsTemplate.length <= 1000) { "نص الرسالة أطول من المسموح" }
+        if (campaign.channel in setOf("sms", "call_sms")) {
+            require(campaign.smsTemplate.isNotBlank()) { "نص SMS مطلوب لهذه القناة" }
+        }
+    }
+
+    fun isCancellable(status: String): Boolean = status !in setOf("cancelled", "completed")
+}
+
+internal object SalesQuotePolicy {
+    fun calculateAmounts(quantityText: String, unitPriceText: String): SalesQuoteAmounts {
+        val quantity = quantityText.trim().toBigDecimalOrNull() ?: error("الكمية يجب أن تكون رقماً صحيحاً")
+        val unitPrice = unitPriceText.trim().toBigDecimalOrNull() ?: error("سعر الوحدة يجب أن يكون رقماً صحيحاً")
+        require(quantity > java.math.BigDecimal.ZERO) { "الكمية يجب أن تكون أكبر من صفر" }
+        require(unitPrice >= java.math.BigDecimal.ZERO) { "سعر الوحدة لا يمكن أن يكون سالباً" }
+        return SalesQuoteAmounts(
+            quantity.stripTrailingZeros().toPlainString(),
+            unitPrice.stripTrailingZeros().toPlainString(),
+            quantity.multiply(unitPrice).stripTrailingZeros().toPlainString(),
+        )
+    }
+
+    fun isSupportedCurrency(currency: String): Boolean =
+        currency.trim().uppercase(Locale.ROOT) in setOf("SAR", "YER", "USD")
+
+    fun mayAdvanceCampaign(status: String): Boolean = status !in setOf("cancelled", "completed")
 }
 
 internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
@@ -1263,7 +1304,64 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             .sortedByDescending { it.long("createdAt") }.take(limit.coerceIn(1, 200))
     }
 
+    fun listCampaigns(limit: Int = 50): List<CampaignOverview> =
+        query("campaigns").sortedByDescending { it.long("createdAt") }.take(limit.coerceIn(1, 100)).map { campaign ->
+            val members = query("campaign_customers") { it.text("campaignId") == campaign.id }
+            CampaignOverview(
+                id = campaign.id, name = campaign.text("name"), startAt = campaign.long("startAt"),
+                targetGroup = campaign.text("targetGroup"), channel = campaign.text("channel"),
+                status = campaign.text("status"), targetCount = members.size,
+                activeCount = members.count { it.text("status") in setOf("queued", "call_scheduled", "sms_scheduled", "follow_up") },
+                interestedCount = members.count { it.text("status") == "admin" },
+                optedOutCount = members.count { it.text("status") == "opted_out" },
+            )
+        }
+
+    /** Cancel a campaign and only its not-yet-executed scheduled work. */
+    fun cancelCampaign(id: String): Boolean = db.transaction {
+        if (id.isBlank()) return@transaction false
+        val campaign = read("campaigns", id) ?: return@transaction false
+        if (!CampaignPolicy.isCancellable(campaign.text("status"))) return@transaction false
+        save("campaigns", id, mapOf("status" to "cancelled", "updatedAt" to System.currentTimeMillis()))
+        query("call_schedules") { it.text("campaignId") == id && it.text("status") == "pending" }
+            .forEach { save("call_schedules", it.id, mapOf("status" to "cancelled", "error" to "campaign cancelled")) }
+        query("sms_schedules") { it.text("campaignId") == id && it.text("status") == "queued" }
+            .forEach { save("sms_schedules", it.id, mapOf("status" to "cancelled", "error" to "campaign cancelled")) }
+        query("campaign_customers") { it.text("campaignId") == id && it.text("status") in setOf("queued", "call_scheduled", "sms_scheduled", "follow_up") }
+            .forEach { save("campaign_customers", it.id, mapOf("status" to "cancelled", "updatedAt" to System.currentTimeMillis())) }
+        true
+    }
+
+    /** Saves a local quotation draft only; it never sends or approves a quote. */
+    fun createSalesQuoteDraft(draft: SalesQuoteDraft): String = db.transaction {
+        require(draft.customerPhone.isNotBlank()) { "رقم هاتف العميل مطلوب" }
+        require(draft.customerName.isNotBlank()) { "اسم العميل مطلوب" }
+        require(draft.product.isNotBlank()) { "وصف المنتج مطلوب" }
+        require(draft.unit.isNotBlank()) { "وحدة القياس مطلوبة" }
+        val amounts = SalesQuotePolicy.calculateAmounts(draft.quantity, draft.unitPrice)
+        require(draft.validityDays in 1..90) { "صلاحية العرض يجب أن تكون بين يوم و90 يوماً" }
+        val currency = draft.currency.trim().uppercase(Locale.ROOT)
+        require(SalesQuotePolicy.isSupportedCurrency(currency)) { "العملة يجب أن تكون SAR أو YER أو USD" }
+        val phone = PhoneNumberNormalizer.normalizeYemen(draft.customerPhone)
+        val customer = findByPhone(phone)
+        val id = UUID.randomUUID().toString()
+        val number = "VOX-${java.time.LocalDate.now()}-${id.take(6).uppercase(Locale.ROOT)}"
+        save("sales_quote_drafts", id, mapOf(
+            "number" to number, "customerId" to customer?.id.orEmpty(), "customerPhone" to phone,
+            "customerName" to draft.customerName.trim().take(160), "company" to draft.company.trim().take(200),
+            "product" to draft.product.trim().take(500), "quantity" to amounts.quantity,
+            "unit" to draft.unit.trim().take(40), "unitPrice" to amounts.unitPrice,
+            "currency" to currency, "total" to amounts.total, "validityDays" to draft.validityDays,
+            "notes" to draft.notes.trim().take(2000), "status" to "draft", "createdAt" to System.currentTimeMillis(),
+        ))
+        number
+    }
+
+    fun listSalesQuoteDrafts(limit: Int = 50): List<LocalDocument> =
+        query("sales_quote_drafts").sortedByDescending { it.long("createdAt") }.take(limit.coerceIn(1, 100))
+
     fun createCampaign(c: Campaign): String = db.transaction {
+        CampaignPolicy.validate(c)
         val id = idOrNew(c.id)
         // Replaying a caller-supplied campaign ID is a no-op; never reset member outcomes.
         if (c.id?.isNotBlank() == true && read("campaigns", id) != null) return@transaction id
@@ -1372,7 +1470,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         val member = read("campaign_customers", id) ?: return false
         if (member.text("status") in listOf("admin", "opted_out", "paused")) return false
         val campaign = read("campaigns", member.text("campaignId")) ?: return false
-        if (campaign.text("channel") != "call_sms") return false
+        if (!SalesQuotePolicy.mayAdvanceCampaign(campaign.text("status")) || campaign.text("channel") != "call_sms") return false
         val template = campaign.text("smsTemplate")
         if (template.isBlank()) return false
         saveSmsSchedule(SmsSchedule(
@@ -1394,6 +1492,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             it.text("campaignId") == campaignId && it.text("status") == "queued"
         }.minByOrNull { it.int("sequence") } ?: return@transaction
         val campaign = read("campaigns", campaignId) ?: return@transaction
+        if (campaign.text("status") == "cancelled") return@transaction
         val at = System.currentTimeMillis()
         val customerId = next.text("customerId")
         val phone = next.text("phone")
