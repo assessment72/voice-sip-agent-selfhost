@@ -381,15 +381,20 @@ private fun SettingsSection(rt: GatewayRuntime) {
     }
     val context = LocalContext.current
     val googleAuthLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
-            googleSheetsResult = t("تم إلغاء تفويض Google", "Google authorization was cancelled")
+        if (result.data == null) {
+            googleSheetsResult = t("لم تُرجع Google نتيجة التفويض (رمز ${result.resultCode})", "Google returned no authorization result (code ${result.resultCode})")
         } else runCatching {
             val activity = context as? Activity ?: error("Activity unavailable")
             val auth = Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(result.data!!)
             val token = auth.accessToken.orEmpty()
             require(token.isNotBlank()) { "Google did not return an access token" }
             rt.updateGoogleSheetsSettings(googleSheetsId, token) { googleSheetsResult = it }
-        }.onFailure { googleSheetsResult = t("فشل تفويض Google. تحقق من إعداد OAuth وSHA-1.", "Google authorization failed. Check OAuth and SHA-1 setup.") }
+        }.onFailure { error ->
+            googleSheetsResult = t(
+                "رفض Google التفويض: ${error.javaClass.simpleName}: ${error.message.orEmpty().take(180)}",
+                "Google rejected authorization: ${error.javaClass.simpleName}: ${error.message.orEmpty().take(180)}",
+            )
+        }
     }
     fun authorizeGoogleSheets() {
         val activity = context as? Activity
