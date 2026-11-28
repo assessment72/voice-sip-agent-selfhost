@@ -151,6 +151,10 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
             }
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Info("الهاتف", c.phone); Info("الشركة", c.company); Info("الوظيفة", c.role)
+                Info("النشاط التجاري", c.activity); Info("الموقع", c.location)
+                Info("احتياج الوقود", c.fuelNeed); Info("الاستهلاك اليومي", c.dailyConsumption)
+                Info("الاستهلاك الشهري", c.monthlyConsumption); Info("موعد التوريد المتوقع", c.expectedSupplyAt)
+                Info("مصدر بيانات الملف", c.profileSource); Info("آخر تحديث", java.text.DateFormat.getDateTimeInstance().format(java.util.Date(c.updatedAt)))
                 Info("البريد الشخصي", c.personalEmail); Info("البريد المهني", c.workEmail)
                 Info("المجموعات", c.groups.joinToString("، ")); Info("الملاحظات", c.notes)
                 Info("تعليمات Gemini", c.instructions)
@@ -188,6 +192,12 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
     var email by remember(initial) { mutableStateOf(initial?.workEmail.orEmpty()) }
     var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
     var instructions by remember(initial) { mutableStateOf(initial?.instructions.orEmpty()) }
+    var activity by remember(initial) { mutableStateOf(initial?.activity.orEmpty()) }
+    var location by remember(initial) { mutableStateOf(initial?.location.orEmpty()) }
+    var fuelNeed by remember(initial) { mutableStateOf(initial?.fuelNeed.orEmpty()) }
+    var dailyConsumption by remember(initial) { mutableStateOf(initial?.dailyConsumption.orEmpty()) }
+    var monthlyConsumption by remember(initial) { mutableStateOf(initial?.monthlyConsumption.orEmpty()) }
+    var expectedSupplyAt by remember(initial) { mutableStateOf(initial?.expectedSupplyAt.orEmpty()) }
     var error by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = dismiss, title = { Text(if (initial == null) "إضافة عميل" else "تعديل العميل") },
         text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -195,6 +205,12 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
             OutlinedTextField(phone, { phone = it }, label = { Text("رقم الهاتف") })
             OutlinedTextField(company, { company = it }, label = { Text("الشركة") })
             OutlinedTextField(role, { role = it }, label = { Text("الوظيفة") })
+            OutlinedTextField(activity, { activity = it }, label = { Text("النشاط التجاري") })
+            OutlinedTextField(location, { location = it }, label = { Text("الموقع / المدينة / المنطقة") })
+            OutlinedTextField(fuelNeed, { fuelNeed = it }, label = { Text("احتياج الوقود / النوع") })
+            OutlinedTextField(dailyConsumption, { dailyConsumption = it }, label = { Text("الاستهلاك اليومي") })
+            OutlinedTextField(monthlyConsumption, { monthlyConsumption = it }, label = { Text("الاستهلاك الشهري") })
+            OutlinedTextField(expectedSupplyAt, { expectedSupplyAt = it }, label = { Text("موعد التوريد المتوقع") })
             OutlinedTextField(personalEmail, { personalEmail = it }, label = { Text("البريد الشخصي") })
             OutlinedTextField(email, { email = it }, label = { Text("البريد المهني") })
             OutlinedTextField(notes, { notes = it }, label = { Text("ملاحظات") })
@@ -209,7 +225,10 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
                 emailContactConsent = initial?.emailContactConsent ?: false,
                 whatsappContactConsent = initial?.whatsappContactConsent ?: false,
                 notes = notes.trim(), instructions = instructions.trim(), groups = initial?.groups.orEmpty(),
-                createdAt = initial?.createdAt ?: System.currentTimeMillis(), contactFieldsProvided = true))
+                createdAt = initial?.createdAt ?: System.currentTimeMillis(), contactFieldsProvided = true,
+                activity = activity.trim(), location = location.trim(), fuelNeed = fuelNeed.trim(),
+                dailyConsumption = dailyConsumption.trim(), monthlyConsumption = monthlyConsumption.trim(),
+                expectedSupplyAt = expectedSupplyAt.trim(), profileSource = if (initial == null) "manual" else initial.profileSource))
         }) { Text("حفظ") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("إلغاء") } })
 }
