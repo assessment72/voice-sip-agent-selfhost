@@ -20,8 +20,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,7 +76,7 @@ private fun PhaseTwoCard(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun GeminiManagementPage(rt: GatewayRuntime) {
-    val settings by rt.settingsFlow.collectAsStateCompat()
+    val settings by rt.settingsFlow.collectAsState()
     var apiKey by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var model by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
     var speechRate by remember(settings.geminiSpeechRate) { mutableStateOf(settings.geminiSpeechRate) }
