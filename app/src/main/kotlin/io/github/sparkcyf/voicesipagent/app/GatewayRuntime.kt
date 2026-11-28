@@ -196,6 +196,11 @@ class GatewayRuntime private constructor(context: Context) {
                     reportCampaignCustomerId?.let { customers.advanceCampaign(it) }
                 }.onFailure { AppLog.w("could not process sales follow-up after call", it) }
                 onAiReport?.invoke(report.telegramMessages())
+                emitTelegramEvent(
+                    "📞 انتهت مكالمة Gemini\nالنتيجة: ${report.cause?.name ?: "غير معروفة"}\n" +
+                        "الرقم: ${report.number?.let(TelegramSimCall::maskNumber) ?: "غير متاح"}\n" +
+                        "الملخص: ${report.summary.take(700)}"
+                )
                 reportScheduleId?.let { id ->
                     val status = if (report.cause == HangupCause.NORMAL && report.failureDetail.isBlank()) "completed" else "failed"
                     runCatching { customers.updateScheduleStatus(id, status, report.failureDetail.ifBlank { report.cause?.name.orEmpty() }) }
@@ -205,6 +210,11 @@ class GatewayRuntime private constructor(context: Context) {
         },
     )
     @Volatile var onAiReport: ((List<String>) -> Unit)? = null
+    /** Sends non-AI lifecycle events through the already authenticated Telegram session. */
+    @Volatile var onTelegramEvent: ((String) -> Unit)? = null
+    private fun emitTelegramEvent(message: String) {
+        onTelegramEvent?.invoke(message.take(3_800))
+    }
     /** Built-in SIP user agent. */
     @Volatile private var sip: CallEndpoint? = null
     @Volatile private var bridge: CallBridge? = null
@@ -1076,15 +1086,18 @@ class GatewayRuntime private constructor(context: Context) {
             if (customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
                 customers.isPhoneOptedOut(schedule.phone)) {
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
+                emitTelegramEvent("⛔ أُلغي اتصال مجدول بسبب منع التواصل أو حظر العميل.\nالمهمة: ${schedule.id}")
                 return@repeat
             }
             if (hasActiveWork()) {
                 customers.deferSchedule(schedule.id.orEmpty(), System.currentTimeMillis() + 60_000L, "gateway busy")
+                emitTelegramEvent("⏳ تأجل اتصال مجدول لأن البوابة مشغولة.\nالمهمة: ${schedule.id}")
                 AppLog.w("scheduled call ${schedule.id} deferred because gateway is busy")
                 return@repeat
             }
             if (settings.geminiApiKey.isBlank() || !cellular.status.ready || !cellular.hasReadySim() || cellular.hasCalls || _health.value.session != null) {
                 customers.deferSchedule(schedule.id.orEmpty(), System.currentTimeMillis() + 60_000L, "call prerequisites are temporarily unavailable")
+                emitTelegramEvent("⚠️ تأجل اتصال مجدول لعدم جاهزية متطلبات الاتصال.\nالمهمة: ${schedule.id}")
                 AppLog.w("scheduled call ${schedule.id} deferred until call prerequisites are ready")
                 return@repeat
             }
@@ -1128,6 +1141,7 @@ class GatewayRuntime private constructor(context: Context) {
                     scheduledCampaignCustomerId = schedule.campaignCustomerId
                 }
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "running")
+                emitTelegramEvent("📞 بدأ تنفيذ اتصال مجدول عبر Gemini.\nالمهمة: ${schedule.id}\nالعميل: ${customer?.name.orEmpty()}")
                 gemini.startOutbound(cellular, normalizedPhone, Party(normalizedPhone, customer?.name?.ifBlank { null }))
                 AppLog.i("scheduled Gemini call started: ${schedule.id}")
             } catch (e: Exception) {
@@ -1138,6 +1152,7 @@ class GatewayRuntime private constructor(context: Context) {
                     }
                 }
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "failed", e.message ?: e.javaClass.simpleName)
+                emitTelegramEvent("❌ فشل بدء اتصال مجدول.\nالمهمة: ${schedule.id}\nالسبب: ${e.message ?: e.javaClass.simpleName}")
                 AppLog.w("scheduled Gemini call failed: ${schedule.id}", e)
             }
         }
@@ -1153,6 +1168,7 @@ class GatewayRuntime private constructor(context: Context) {
             if (customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
                 customers.isPhoneOptedOut(schedule.phone)) {
                 customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
+                emitTelegramEvent("⛔ أُلغيت رسالة SMS مجدولة بسبب منع التواصل أو حظر العميل.\nالمهمة: ${schedule.id}")
                 return@repeat
             }
             if (settings.smsApiKey.isBlank()) {
@@ -1186,6 +1202,7 @@ class GatewayRuntime private constructor(context: Context) {
                 } else schedule.message
                 if (customers.isPhoneOptedOut(normalizedPhone)) {
                     customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "customer opted out before SMS submission")
+                    emitTelegramEvent("⛔ أُلغيت رسالة SMS قبل الإرسال لأن العميل ألغى الاشتراك.\nالمهمة: ${schedule.id}")
                     return@repeat
                 }
                 SmsApiClient(settings.smsApiKey).send(normalizedPhone, finalMessage).getOrThrow()
@@ -1194,9 +1211,11 @@ class GatewayRuntime private constructor(context: Context) {
                     customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "sent")
                     customers.recordOutgoingSms(normalizedPhone, finalMessage, scheduleId = schedule.id.orEmpty())
                 }
+                emitTelegramEvent("✅ تم إرسال SMS المجدول بنجاح.\nالمهمة: ${schedule.id}\nالرقم: ${TelegramSimCall.maskNumber(normalizedPhone)}")
                 AppLog.i("scheduled SMS sent: ${schedule.id}")
             } catch (e: Exception) {
                 customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "failed", e.message ?: e.javaClass.simpleName)
+                emitTelegramEvent("❌ فشل إرسال SMS مجدول.\nالمهمة: ${schedule.id}\nالسبب: ${e.message ?: e.javaClass.simpleName}")
                 AppLog.w("scheduled SMS failed: ${schedule.id}", e)
             }
         }
@@ -1368,7 +1387,9 @@ class GatewayRuntime private constructor(context: Context) {
                 { "تعذر التعديل: ${it.message ?: it.javaClass.simpleName}" }))
     }
     fun createCampaign(campaign: Campaign, callback: (String) -> Unit = {}) = worker.execute {
-        callback(runCatching { customers.createCampaign(campaign) }.getOrElse { "خطأ إنشاء الحملة: ${it.javaClass.simpleName}" })
+        val result = runCatching { customers.createCampaign(campaign) }
+        result.onSuccess { emitTelegramEvent("📢 تم إنشاء حملة جديدة.\nالاسم: ${campaign.name}\nالمجموعة: ${campaign.targetGroup}\nالقناة: ${campaign.channel}\nالموعد: ${ScheduleCommandParser.displayTime(campaign.startAt)}") }
+        callback(result.getOrElse { "خطأ إنشاء الحملة: ${it.javaClass.simpleName}" })
     }
     fun followUp(phone: String, nextCallAt: Long?, nextSmsAt: Long?, note: String, callback: (String) -> Unit = {}) = worker.execute {
         val cc = customers.latestCampaignCustomer(phone)
