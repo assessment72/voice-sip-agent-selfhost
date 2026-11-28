@@ -47,10 +47,10 @@ class SalesQuotePolicyTest {
     }
 
     @Test fun cancelledCampaignCannotScheduleAnotherStage() {
-        assertFalse(SalesQuotePolicy.mayAdvanceCampaign("cancelled"))
-        assertFalse(SalesQuotePolicy.mayAdvanceCampaign("completed"))
-        assertTrue(SalesQuotePolicy.mayAdvanceCampaign("queued"))
-        assertTrue(SalesQuotePolicy.mayAdvanceCampaign("running"))
+        assertFalse(CampaignPolicy.mayAdvance("cancelled"))
+        assertFalse(CampaignPolicy.mayAdvance("completed"))
+        assertTrue(CampaignPolicy.mayAdvance("queued"))
+        assertTrue(CampaignPolicy.mayAdvance("running"))
         assertTrue(CampaignPolicy.isCancellable("running"))
         assertFalse(CampaignPolicy.isCancellable("completed"))
         assertFalse(CampaignPolicy.isCancellable("cancelled"))
