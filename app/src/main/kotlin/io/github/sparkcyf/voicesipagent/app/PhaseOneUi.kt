@@ -2,8 +2,6 @@ package io.github.sparkcyf.voicesipagent.app
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -95,8 +93,8 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
         }
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("بحث بالاسم أو الهاتف أو الشركة") }, singleLine = true)
         Text("الإجمالي: ${rt.localDatabaseCustomerCount()} • النتائج: ${data.size}", style = MaterialTheme.typography.bodySmall)
-        LazyColumn(Modifier.heightIn(max = 540.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(data, key = { it.id ?: it.phone }) { c -> CustomerCard(c) { c.id?.let(onOpenCustomer) } }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            data.forEach { c -> CustomerCard(c) { c.id?.let(onOpenCustomer) } }
         }
         if (message.isNotBlank()) Text(message)
     }
@@ -153,7 +151,7 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
             calls.forEach { CallCard(it) }
             Text("الرسائل (${messages.size})", style = MaterialTheme.typography.titleMedium)
             messages.forEach { m -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                Text(if (m.direction == "incoming") "واردة" else "صادرة", style = MaterialTheme.typography.labelMedium)
+                Text(if (m.direction == "inbound") "واردة" else "صادرة", style = MaterialTheme.typography.labelMedium)
                 Text(m.body); Text(m.timeLabel, style = MaterialTheme.typography.bodySmall)
             } } }
             if (notice.isNotBlank()) Text(notice)
