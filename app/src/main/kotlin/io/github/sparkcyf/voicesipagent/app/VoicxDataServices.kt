@@ -439,6 +439,27 @@ internal object SalesCallDispositionPolicy {
     }
 }
 
+internal data class SalesQuoteAmounts(val quantity: String, val unitPrice: String, val total: String)
+
+internal object SalesQuotePolicy {
+    fun calculateAmounts(quantityText: String, unitPriceText: String): SalesQuoteAmounts {
+        val quantity = quantityText.trim().toBigDecimalOrNull() ?: error("الكمية يجب أن تكون رقماً صحيحاً")
+        val unitPrice = unitPriceText.trim().toBigDecimalOrNull() ?: error("سعر الوحدة يجب أن يكون رقماً صحيحاً")
+        require(quantity > java.math.BigDecimal.ZERO) { "الكمية يجب أن تكون أكبر من صفر" }
+        require(unitPrice >= java.math.BigDecimal.ZERO) { "سعر الوحدة لا يمكن أن يكون سالباً" }
+        return SalesQuoteAmounts(
+            quantity.stripTrailingZeros().toPlainString(),
+            unitPrice.stripTrailingZeros().toPlainString(),
+            quantity.multiply(unitPrice).stripTrailingZeros().toPlainString(),
+        )
+    }
+
+    fun isSupportedCurrency(currency: String): Boolean =
+        currency.trim().uppercase(Locale.ROOT) in setOf("SAR", "YER", "USD")
+
+    fun mayAdvanceCampaign(status: String): Boolean = status != "cancelled"
+}
+
 internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     private val db get() = store.requireDatabase()
     private companion object { const val GROUP_MEMBER_SPACING_MS = 60_000L }
@@ -1282,7 +1303,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     fun cancelCampaign(id: String): Boolean = db.transaction {
         if (id.isBlank()) return@transaction false
         val campaign = read("campaigns", id) ?: return@transaction false
-        if (campaign.text("status") == "cancelled") return@transaction true
+        if (!SalesQuotePolicy.mayAdvanceCampaign(campaign.text("status"))) return@transaction true
         save("campaigns", id, mapOf("status" to "cancelled", "updatedAt" to System.currentTimeMillis()))
         query("call_schedules") { it.text("campaignId") == id && it.text("status") == "pending" }
             .forEach { save("call_schedules", it.id, mapOf("status" to "cancelled", "error" to "campaign cancelled")) }
@@ -1299,24 +1320,20 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         require(draft.customerName.isNotBlank()) { "اسم العميل مطلوب" }
         require(draft.product.isNotBlank()) { "وصف المنتج مطلوب" }
         require(draft.unit.isNotBlank()) { "وحدة القياس مطلوبة" }
-        val quantity = draft.quantity.trim().toBigDecimalOrNull() ?: error("الكمية يجب أن تكون رقماً صحيحاً")
-        val unitPrice = draft.unitPrice.trim().toBigDecimalOrNull() ?: error("سعر الوحدة يجب أن يكون رقماً صحيحاً")
-        require(quantity > java.math.BigDecimal.ZERO) { "الكمية يجب أن تكون أكبر من صفر" }
-        require(unitPrice >= java.math.BigDecimal.ZERO) { "سعر الوحدة لا يمكن أن يكون سالباً" }
+        val amounts = SalesQuotePolicy.calculateAmounts(draft.quantity, draft.unitPrice)
         require(draft.validityDays in 1..90) { "صلاحية العرض يجب أن تكون بين يوم و90 يوماً" }
         val currency = draft.currency.trim().uppercase(Locale.ROOT)
-        require(currency in setOf("SAR", "YER", "USD")) { "العملة يجب أن تكون SAR أو YER أو USD" }
+        require(SalesQuotePolicy.isSupportedCurrency(currency)) { "العملة يجب أن تكون SAR أو YER أو USD" }
         val phone = PhoneNumberNormalizer.normalizeYemen(draft.customerPhone)
         val customer = findByPhone(phone)
         val id = UUID.randomUUID().toString()
         val number = "VOX-${java.time.LocalDate.now()}-${id.take(6).uppercase(Locale.ROOT)}"
-        val total = quantity.multiply(unitPrice).stripTrailingZeros().toPlainString()
         save("sales_quote_drafts", id, mapOf(
             "number" to number, "customerId" to customer?.id.orEmpty(), "customerPhone" to phone,
             "customerName" to draft.customerName.trim().take(160), "company" to draft.company.trim().take(200),
-            "product" to draft.product.trim().take(500), "quantity" to quantity.stripTrailingZeros().toPlainString(),
-            "unit" to draft.unit.trim().take(40), "unitPrice" to unitPrice.stripTrailingZeros().toPlainString(),
-            "currency" to currency, "total" to total, "validityDays" to draft.validityDays,
+            "product" to draft.product.trim().take(500), "quantity" to amounts.quantity,
+            "unit" to draft.unit.trim().take(40), "unitPrice" to amounts.unitPrice,
+            "currency" to currency, "total" to amounts.total, "validityDays" to draft.validityDays,
             "notes" to draft.notes.trim().take(2000), "status" to "draft", "createdAt" to System.currentTimeMillis(),
         ))
         number
@@ -1434,7 +1451,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         val member = read("campaign_customers", id) ?: return false
         if (member.text("status") in listOf("admin", "opted_out", "paused")) return false
         val campaign = read("campaigns", member.text("campaignId")) ?: return false
-        if (campaign.text("status") == "cancelled" || campaign.text("channel") != "call_sms") return false
+        if (!SalesQuotePolicy.mayAdvanceCampaign(campaign.text("status")) || campaign.text("channel") != "call_sms") return false
         val template = campaign.text("smsTemplate")
         if (template.isBlank()) return false
         saveSmsSchedule(SmsSchedule(
