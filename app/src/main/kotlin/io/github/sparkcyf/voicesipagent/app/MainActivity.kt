@@ -101,6 +101,8 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
     val h by rt.health.collectAsState()
     val log by AppLog.tail.collectAsState()
     val cur by rt.settingsFlow.collectAsState()
+    var phasePage by remember { mutableStateOf(PhaseOnePage.HOME) }
+    var selectedCustomerId by remember { mutableStateOf<String?>(null) }
     currentUiLang = UiLang.of(cur.uiLanguage)
     CompositionLocalProvider(LocalLayoutDirection provides if (currentUiLang == UiLang.AR) LayoutDirection.Rtl else LayoutDirection.Ltr) {
     Column(
@@ -117,6 +119,16 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                 InfoButton("language")
             }
         }
+        PhaseOneNavigation(phasePage) { phasePage = it }
+        if (phasePage != PhaseOnePage.SETTINGS) {
+            PhaseOneContent(
+                rt = rt,
+                page = phasePage,
+                customerId = selectedCustomerId,
+                onOpenCustomer = { id -> selectedCustomerId = id; phasePage = PhaseOnePage.DETAIL },
+                onBack = { phasePage = PhaseOnePage.CUSTOMERS },
+            )
+        } else {
         Section(t("Перехват", "Takeover"), info = "takeover") {
             Toggle(t("Перехватывать звонки", "Take over calls"), cur.takeover, setTakeover) {
                 when {
@@ -266,6 +278,7 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
         }
         FaqSection()
         DonateFooter()
+        }
     }
     }
 }
