@@ -1434,7 +1434,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         val member = read("campaign_customers", id) ?: return false
         if (member.text("status") in listOf("admin", "opted_out", "paused")) return false
         val campaign = read("campaigns", member.text("campaignId")) ?: return false
-        if (campaign.text("channel") != "call_sms") return false
+        if (campaign.text("status") == "cancelled" || campaign.text("channel") != "call_sms") return false
         val template = campaign.text("smsTemplate")
         if (template.isBlank()) return false
         saveSmsSchedule(SmsSchedule(
@@ -1456,6 +1456,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             it.text("campaignId") == campaignId && it.text("status") == "queued"
         }.minByOrNull { it.int("sequence") } ?: return@transaction
         val campaign = read("campaigns", campaignId) ?: return@transaction
+        if (campaign.text("status") == "cancelled") return@transaction
         val at = System.currentTimeMillis()
         val customerId = next.text("customerId")
         val phone = next.text("phone")
