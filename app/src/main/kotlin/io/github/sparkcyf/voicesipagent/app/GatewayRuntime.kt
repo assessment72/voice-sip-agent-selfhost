@@ -1389,6 +1389,13 @@ class GatewayRuntime private constructor(context: Context) {
                     emailContactConsent = obj.optBoolean("emailContactConsent", false),
                     whatsappContactConsent = obj.optBoolean("whatsappContactConsent", false),
                     contactFieldsProvided = true,
+                    activity = value(obj, "activity", "industry", "businessType", "النشاط", "النشاط التجاري"),
+                    location = value(obj, "location", "city", "region", "الموقع", "المدينة", "المنطقة"),
+                    fuelNeed = value(obj, "fuelNeed", "fuelType", "need", "احتياج الوقود", "نوع الوقود"),
+                    dailyConsumption = value(obj, "dailyConsumption", "daily_usage", "الاستهلاك اليومي"),
+                    monthlyConsumption = value(obj, "monthlyConsumption", "monthly_usage", "الاستهلاك الشهري"),
+                    expectedSupplyAt = value(obj, "expectedSupplyAt", "supplyDate", "deliveryTime", "موعد التوريد", "تاريخ التوريد"),
+                    profileSource = value(obj, "profileSource", "source", "مصدر البيانات").ifBlank { "json_import" },
                 ))
                 imported++
             }
