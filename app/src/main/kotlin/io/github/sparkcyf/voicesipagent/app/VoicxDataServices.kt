@@ -347,6 +347,43 @@ internal class LocalDatabase(context: Context) : SQLiteOpenHelper(context, "voic
             while (cursor.moveToNext()) out += LocalDocument(cursor.getString(0), JSONObject(cursor.getString(1)))
         }
         return out
+    @Synchronized fun searchPage(collection: String, query: String, limit: Int, offset: Int): List<LocalDocument> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val safeOffset = offset.coerceAtLeast(0)
+        val out = mutableListOf<LocalDocument>()
+        val needle = "%${query.trim().lowercase()}%"
+        readableDatabase.query(
+            "documents", arrayOf("id", "payload"),
+            "collection=? AND lower(payload) LIKE ?", arrayOf(collection, needle),
+            null, null, "created_at DESC, id ASC", "$safeLimit OFFSET $safeOffset"
+        ).use { cursor ->
+            while (cursor.moveToNext()) out += LocalDocument(cursor.getString(0), JSONObject(cursor.getString(1)))
+        }
+        return out
+    }
+
+    @Synchronized fun byPhone(collection: String, phone: String, limit: Int): List<LocalDocument> {
+        val out = mutableListOf<LocalDocument>()
+        readableDatabase.query(
+            "documents", arrayOf("id", "payload"), "collection=? AND phone=?",
+            arrayOf(collection, phone), null, null, "created_at DESC, id ASC", limit.coerceIn(1, 100).toString()
+        ).use { cursor ->
+            while (cursor.moveToNext()) out += LocalDocument(cursor.getString(0), JSONObject(cursor.getString(1)))
+        }
+        return out
+    }
+
+    @Synchronized fun byCustomer(collection: String, customerId: String, limit: Int): List<LocalDocument> {
+        val out = mutableListOf<LocalDocument>()
+        readableDatabase.query(
+            "documents", arrayOf("id", "payload"), "collection=? AND customer_id=?",
+            arrayOf(collection, customerId), null, null, "created_at DESC, id ASC", limit.coerceIn(1, 100).toString()
+        ).use { cursor ->
+            while (cursor.moveToNext()) out += LocalDocument(cursor.getString(0), JSONObject(cursor.getString(1)))
+        }
+        return out
+    }
+
     }
 }
 
@@ -465,6 +502,18 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     }
     fun listCustomers(limit: Int = 20, offset: Int = 0): List<VoicxCustomer> =
         db.allPage("customers", limit, offset).mapNotNull(::from)
+    fun searchCustomersPage(query: String, limit: Int = 50, offset: Int = 0): List<VoicxCustomer> {
+        val term = query.trim()
+        val documents = if (term.isBlank()) db.allPage("customers", limit, offset)
+            else db.searchPage("customers", term, limit, offset)
+        return documents.mapNotNull(::from)
+    }
+    fun listCallReports(limit: Int = 100): List<LocalDocument> =
+        db.allPage("call_summaries", limit.coerceIn(1, 100), 0)
+    fun callReportsForPhone(phone: String, limit: Int = 50): List<LocalDocument> =
+        db.byPhone("call_summaries", PhoneNumberNormalizer.normalizeYemen(phone), limit)
+    fun customerMemories(customerId: String, limit: Int = 30): List<LocalDocument> =
+        db.byCustomer("customer_memories", customerId, limit)
     fun customerCount(): Long = db.count("customers")
     fun findByPhone(phone: String): VoicxCustomer? = query("customers") { it.text("phone") == phone.trim() }.firstOrNull()?.let(::from)
     fun search(q: String, limit: Int = 20): List<VoicxCustomer> { val s = q.trim().lowercase(); return query("customers").mapNotNull(::from).filter { s.isBlank() || listOf(it.phone, it.name, it.company, it.personalEmail, it.workEmail).any { v -> v.lowercase().contains(s) } }.take(limit.coerceIn(1, 50)) }
