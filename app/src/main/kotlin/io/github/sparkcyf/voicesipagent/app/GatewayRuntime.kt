@@ -1275,6 +1275,12 @@ class GatewayRuntime private constructor(context: Context) {
         runCatching { customers.listCustomers(limit.coerceIn(1, 100), offset.coerceAtLeast(0)) }.getOrDefault(emptyList())
     fun localDatabaseCustomerCount(): Long = runCatching { customers.customerCount() }.getOrDefault(0L)
     fun localCustomer(id: String): VoicxCustomer? = runCatching { customers.findById(id) }.getOrNull()
+    fun searchLocalCustomers(query: String, limit: Int = 50): List<VoicxCustomer> =
+        runCatching { customers.search(query, limit.coerceIn(1, 200)) }.getOrDefault(emptyList())
+    fun localCallHistory(phone: String? = null, limit: Int = 50): List<CallHistoryEntry> =
+        runCatching { customers.listCallHistory(phone, limit) }.getOrDefault(emptyList())
+    fun localCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
+        runCatching { customers.listCustomerMessages(customerId, limit) }.getOrDefault(emptyList())
     fun localDatabaseSchedules(): String = runCatching {
         val calls = customers.listSchedules(10).joinToString("\n") { "اتصال | ${it.phone} | ${it.runAt} | ${it.status} | ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)}" }
         val sms = customers.listSmsSchedules(10).joinToString("\n") { "SMS | ${it.phone} | ${it.runAt} | ${it.status} | ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)}" }
