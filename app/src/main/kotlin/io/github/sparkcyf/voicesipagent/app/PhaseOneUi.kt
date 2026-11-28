@@ -14,15 +14,23 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, SETTINGS }
+internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, SETTINGS }
 
 @Composable
 internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf(PhaseOnePage.HOME to "الرئيسية", PhaseOnePage.CUSTOMERS to "العملاء",
-            PhaseOnePage.CALLS to "المكالمات", PhaseOnePage.SETTINGS to "الإعدادات").forEach { (p, label) ->
-            if (p == page) Button(onClick = { onPage(p) }, modifier = Modifier.weight(1f)) { Text(label) }
-            else OutlinedButton(onClick = { onPage(p) }, modifier = Modifier.weight(1f)) { Text(label) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(
+            listOf(PhaseOnePage.HOME to "الرئيسية", PhaseOnePage.CUSTOMERS to "العملاء",
+                PhaseOnePage.CALLS to "المكالمات", PhaseOnePage.SETTINGS to "الإعدادات"),
+            listOf(PhaseOnePage.GEMINI to "Gemini", PhaseOnePage.SCHEDULES to "المواعيد",
+                PhaseOnePage.FOLLOWUPS to "المتابعات", PhaseOnePage.MESSAGES to "الرسائل"),
+        ).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                row.forEach { (p, label) ->
+                    if (p == page) Button(onClick = { onPage(p) }, modifier = Modifier.weight(1f)) { Text(label) }
+                    else OutlinedButton(onClick = { onPage(p) }, modifier = Modifier.weight(1f)) { Text(label) }
+                }
+            }
         }
     }
 }
@@ -35,6 +43,7 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
         PhaseOnePage.CUSTOMERS -> CustomersPage(rt, onOpenCustomer)
         PhaseOnePage.DETAIL -> CustomerDetailPage(rt, customerId, onBack)
         PhaseOnePage.CALLS -> CallsPage(rt, onOpenCustomer)
+        PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES -> PhaseTwoContent(rt, page)
         PhaseOnePage.SETTINGS -> Unit
     }
 }
