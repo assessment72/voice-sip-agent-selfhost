@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, SETTINGS }
+internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, SETTINGS }
 
 @Composable
 internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
@@ -24,6 +24,8 @@ internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Un
                 PhaseOnePage.CALLS to "المكالمات", PhaseOnePage.SETTINGS to "الإعدادات"),
             listOf(PhaseOnePage.GEMINI to "Gemini", PhaseOnePage.SCHEDULES to "المواعيد",
                 PhaseOnePage.FOLLOWUPS to "المتابعات", PhaseOnePage.MESSAGES to "الرسائل"),
+            listOf(PhaseOnePage.CAMPAIGNS to "الحملات", PhaseOnePage.SALES to "المبيعات",
+                PhaseOnePage.QUOTES to "عروض الأسعار"),
         ).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 row.forEach { (p, label) ->
@@ -44,6 +46,7 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
         PhaseOnePage.DETAIL -> CustomerDetailPage(rt, customerId, onBack)
         PhaseOnePage.CALLS -> CallsPage(rt, onOpenCustomer)
         PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES -> PhaseTwoContent(rt, page)
+        PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES -> PhaseThreeContent(rt, page)
         PhaseOnePage.SETTINGS -> Unit
     }
 }
