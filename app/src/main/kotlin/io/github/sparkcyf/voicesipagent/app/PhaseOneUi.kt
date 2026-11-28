@@ -1,6 +1,8 @@
 package io.github.sparkcyf.voicesipagent.app
 
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -80,6 +82,9 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     var showAdd by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
+    val importJson = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) rt.importCustomersJson(uri) { result -> message = result; refresh++ }
+    }
     LaunchedEffect(query, refresh) {
         data = withContext(Dispatchers.IO) {
             if (query.isBlank()) rt.localDatabaseCustomerOptions(100, 0)
@@ -89,7 +94,10 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("العملاء", style = MaterialTheme.typography.headlineSmall)
-            Button(onClick = { showAdd = true }) { Text("إضافة عميل") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { importJson.launch(arrayOf("application/json", "text/json", "text/plain")) }) { Text("استيراد JSON") }
+                Button(onClick = { showAdd = true }) { Text("إضافة عميل") }
+            }
         }
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("بحث بالاسم أو الهاتف أو الشركة") }, singleLine = true)
         Text("الإجمالي: ${rt.localDatabaseCustomerCount()} • النتائج: ${data.size}", style = MaterialTheme.typography.bodySmall)
@@ -210,22 +218,48 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
 private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
     val health by rt.health.collectAsState()
     var calls by remember { mutableStateOf(emptyList<CallHistoryEntry>()) }
-    LaunchedEffect(rt) { withContext(Dispatchers.IO) { calls = rt.localCallHistory(null, 100) } }
+    var source by remember { mutableStateOf("all") }
+    var direction by remember { mutableStateOf("all") }
+    LaunchedEffect(rt) { withContext(Dispatchers.IO) { calls = rt.localCallHistory(null, 200) } }
+    val visible = calls.filter { item ->
+        val directionValue = item.direction.lowercase()
+        val directionMatches = direction == "all" ||
+            (direction == "inbound" && directionValue in setOf("inbound", "incoming", "in", "واردة", "وارد")) ||
+            (direction == "outbound" && directionValue in setOf("outbound", "outgoing", "out", "صادرة", "صادر"))
+        directionMatches
+    }
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Text("المكالمات وسجلها", style = MaterialTheme.typography.headlineSmall)
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp)) {
             Text("المكالمات الحالية", style = MaterialTheme.typography.titleMedium)
             Text(health.calls.summary); Text(health.session ?: "لا توجد مكالمة نشطة")
         } }
-        Text("السجل التاريخي (${calls.size})", style = MaterialTheme.typography.titleMedium)
-        calls.forEach { item ->
-            CallCard(item) {
-                with(rt) {
-                    searchLocalCustomers(item.phone, 1).firstOrNull()?.id?.let(onOpenCustomer)
-                }
+        Text("نوع المكالمة", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = source == "all", onClick = { source = "all" }, label = { Text("الكل") })
+            FilterChip(selected = source == "sip", onClick = { source = "sip" }, label = { Text("SIP") })
+            FilterChip(selected = source == "ai", onClick = { source = "ai" }, label = { Text("الذكاء الاصطناعي") })
+        }
+        Text("اتجاه المكالمة", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = direction == "all", onClick = { direction = "all" }, label = { Text("الكل") })
+            FilterChip(selected = direction == "inbound", onClick = { direction = "inbound" }, label = { Text("واردة") })
+            FilterChip(selected = direction == "outbound", onClick = { direction = "outbound" }, label = { Text("صادرة") })
+        }
+        Text("السجل (${visible.size})", style = MaterialTheme.typography.titleMedium)
+        if (source == "sip") {
+            Text("لا توجد سجلات مكالمات SIP محفوظة في مصدر السجل الحالي. لن نعرض سجلات Gemini على أنها SIP.")
+        } else if (visible.isEmpty()) {
+            Text(if (direction == "all") "لا توجد مكالمات ذكاء اصطناعي محفوظة بعد."
+                else "لا توجد سجلات تحمل اتجاه هذه المكالمة. السجلات القديمة قد لا تحتوي على حقل الاتجاه.")
+        } else {
+            visible.forEach { item ->
+                CallCard(item) { rt.searchLocalCustomers(item.phone, 1).firstOrNull()?.id?.let(onOpenCustomer) }
             }
         }
-        if (calls.isEmpty()) Text("لا توجد مكالمات محفوظة بعد.")
+        if (source == "all" || source == "ai") {
+            Text("السجلات المتاحة حالياً هي تقارير Gemini المحفوظة في call_summaries. يلزم ربط أحداث SIP بمخزن مستقل لإظهار سجل SIP الفعلي.")
+        }
     }
 }
 
@@ -235,6 +269,7 @@ private fun CallCard(item: CallHistoryEntry, onCustomer: (() -> Unit)? = null) {
         Text(item.name.ifBlank { item.phone.ifBlank { "مكالمة" } }, style = MaterialTheme.typography.titleMedium)
         if (item.phone.isNotBlank()) Text(item.phone)
         Text("النتيجة: ${item.cause.ifBlank { "غير محددة" }}")
+        if (item.direction.isNotBlank()) Text("الاتجاه: ${item.direction}")
         if (item.startedAt > 0) Text("بدأت: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(item.startedAt))}", style = MaterialTheme.typography.bodySmall)
         if (item.inputText.isNotBlank()) Text("ملخص العميل: ${item.inputText.take(250)}", style = MaterialTheme.typography.bodySmall)
         if (onCustomer != null && item.phone.isNotBlank()) TextButton(onClick = onCustomer) { Text("فتح ملف العميل") }
