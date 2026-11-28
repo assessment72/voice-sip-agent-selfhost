@@ -113,6 +113,7 @@ class GatewayRuntime private constructor(context: Context) {
     private val customers = VoicxCustomerRepository(firebaseStore)
     private val customerOutreach = CustomerOutreachCoordinator(app, customers, { settings }) { AppLog.i(it) }
     private val smsWriter = GeminiSmsWriter { settings.geminiApiKey }
+    private val googleSheetsEvents = GoogleSheetsEventLogger()
 
     // Service entry points can run before the worker initializes. Use the actual saved switch and
     // role immediately so opening the app or receiving BOOT_COMPLETED cannot flash an idle notification.
@@ -873,6 +874,18 @@ class GatewayRuntime private constructor(context: Context) {
         val cleanModel = model.trim().ifEmpty { "gemini-2.5-flash-native-audio-preview-12-2025" }
         val updated = settings.copy(geminiApiKey = cleanKey, geminiModel = cleanModel, geminiSpeechRate = speechRate.coerceIn(0.80f, 1.25f))
         settingsStore.save(updated); _settings.value = updated
+    }
+
+    fun updateGoogleSheetsSettings(spreadsheetId: String, accessToken: String = settings.googleSheetsAccessToken) = worker.execute {
+        val updated = settings.copy(googleSheetsSpreadsheetId = spreadsheetId.trim(), googleSheetsAccessToken = accessToken.trim())
+        settingsStore.save(updated); _settings.value = updated
+    }
+
+    fun logGoogleSheetsCommand(command: String, arguments: String, userId: Long, status: String, result: String = "", error: String = "") {
+        worker.execute {
+            runCatching { googleSheetsEvents.appendCommandEvent(settings, command, arguments, userId, status, result, error) }
+                .onFailure { AppLog.w("Google Sheets event logging failed: ${it.message}") }
+        }
     }
 
     /** Save Manus and WhatsApp credentials via SettingsStore's Android Keystore encryption. */

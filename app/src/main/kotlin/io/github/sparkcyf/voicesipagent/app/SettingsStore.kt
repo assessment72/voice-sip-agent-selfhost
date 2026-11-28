@@ -82,6 +82,10 @@ data class GatewaySettings(
     val firebaseLastSuccessAt: Long = 0L,
     /** Adasms API key, encrypted with Android Keystore. */
     val smsApiKey: String = "",
+    /** Google Sheets spreadsheet ID. */
+    val googleSheetsSpreadsheetId: String = "",
+    /** Google OAuth access token, encrypted with Android Keystore. */
+    val googleSheetsAccessToken: String = "",
     /** Manus API key; encrypted with the Android Keystore key. */
     val manusApiKey: String = "",
     /** Gmail connector ID used by Manus tasks. */
@@ -163,6 +167,8 @@ class SettingsStore(context: Context) {
         firebaseEnabled = prefs.getBoolean("firebase_enabled", false),
         firebaseLastSuccessAt = prefs.getLong("firebase_last_success_at", 0L),
         smsApiKey = prefs.getString("sms_api_key_sealed", null)?.let(::unseal).orEmpty(),
+        googleSheetsSpreadsheetId = prefs.getString("google_sheets_spreadsheet_id", "")!!,
+        googleSheetsAccessToken = prefs.getString("google_sheets_access_token_sealed", null)?.let(::unseal).orEmpty(),
         manusApiKey = prefs.getString("manus_api_key_sealed", null)?.let(::unseal).orEmpty(),
         manusGmailConnectorId = prefs.getString("manus_gmail_connector_id", "9444d960-ab7e-450f-9cb9-b9467fb0adda")!!,
         whatsappPhoneNumberId = prefs.getString("whatsapp_phone_number_id", "")!!,
@@ -213,6 +219,8 @@ class SettingsStore(context: Context) {
             .putBoolean("firebase_enabled", s.firebaseEnabled)
             .putLong("firebase_last_success_at", s.firebaseLastSuccessAt)
             .putString("sms_api_key_sealed", seal(s.smsApiKey))
+            .putString("google_sheets_spreadsheet_id", s.googleSheetsSpreadsheetId.trim())
+            .putString("google_sheets_access_token_sealed", seal(s.googleSheetsAccessToken))
             .putString("manus_api_key_sealed", seal(s.manusApiKey))
             .putString("manus_gmail_connector_id", s.manusGmailConnectorId.trim())
             .putString("whatsapp_phone_number_id", s.whatsappPhoneNumberId.trim())

@@ -703,6 +703,17 @@ class GatewayService : Service() {
                         } catch (e: Exception) {
                             "Command failed: ${e.javaClass.simpleName}"
                         }
+                        if (command == "/status") {
+                            val failed = reply.startsWith("Command failed")
+                            runtime.logGoogleSheetsCommand(
+                                command = command,
+                                arguments = argument,
+                                userId = update.senderId,
+                                status = if (failed) "failed" else "succeeded",
+                                result = reply,
+                                error = if (failed) reply else "",
+                            )
+                        }
                         withContext(Dispatchers.IO) { client.sendMessage(update.chatId, reply) }
                     }
                 } catch (e: CancellationException) {
