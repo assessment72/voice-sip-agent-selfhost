@@ -199,7 +199,7 @@ class GatewayRuntime private constructor(context: Context) {
                 emitTelegramEvent(
                     "📞 انتهت مكالمة Gemini\nالنتيجة: ${report.cause?.name ?: "غير معروفة"}\n" +
                         "الرقم: ${report.number?.let { TelegramSimCall.maskNumber(it) } ?: "غير متاح"}\n" +
-                        "الملخص: ${report.summary.take(700)}"
+                        "المعرف: ${report.callId.ifBlank { "غير متاح" }}"
                 )
                 reportScheduleId?.let { id ->
                     val status = if (report.cause == HangupCause.NORMAL && report.failureDetail.isBlank()) "completed" else "failed"
