@@ -257,9 +257,6 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
                 CallCard(item) { rt.searchLocalCustomers(item.phone, 1).firstOrNull()?.id?.let(onOpenCustomer) }
             }
         }
-        if (source == "all" || source == "ai") {
-            Text("السجلات المتاحة حالياً هي تقارير Gemini المحفوظة في call_summaries. يلزم ربط أحداث SIP بمخزن مستقل لإظهار سجل SIP الفعلي.")
-        }
     }
 }
 
