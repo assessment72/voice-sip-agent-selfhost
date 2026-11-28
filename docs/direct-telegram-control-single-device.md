@@ -33,6 +33,22 @@ This feature is for one device only: the user's HONOR MTN-NX1 running Voicx SIP.
 
 `/simcall` places a real mobile call and may incur carrier charges. After each answered call, the app automatically requests `*144#` and sends the USSD response to Telegram. The bot also reports audio-path metrics and battery state at call end. USSD/session charges and response text are carrier-dependent, and the app does not intercept unsolicited carrier pop-ups. Delivery is not guaranteed while Android or the foreground service is stopped. No arbitrary shell execution, SMS sending, call recording, or remote access to contacts is permitted.
 
+## Gateway-to-Telegram event notifications
+
+The same authorized private chat receives event notifications from the Android gateway while the foreground service and Telegram poller are active. Notifications are sent through the existing authenticated bot client; they do not start a second poller or change SIP/Gemini call routing.
+
+Events currently wired:
+- Gemini call completion: disposition, masked phone number, and bounded summary; the existing detailed AI call report is retained.
+- Scheduled call lifecycle: started, deferred because the gateway is busy or prerequisites are unavailable, cancelled by opt-out/block policy, and failed to start.
+- Scheduled SMS lifecycle: sent, failed, and cancelled by opt-out/block policy.
+- Direct SMS: sent or failed, with the destination masked.
+- Call/SMS schedule creation, edits, and cancellation.
+- Customer group creation/update and group call/SMS batch creation.
+- Campaign creation.
+- Explicit outreach sequence start and stop.
+
+Phone numbers are masked in event notifications. SMS body text, bot tokens, Gemini keys, and call audio are not included. Viewing reports and schedules remains read-only. Notifications are best-effort: they are not queued for delivery while Android or the foreground service is stopped, and Telegram/network outages can delay or lose an event message. The local SQLite records remain the source of truth.
+
 ## Lifecycle and safety
 - Integrate polling with the existing foreground GatewayService lifecycle; do not create a second independent always-on service.
 - Use one coroutine/job guarded against duplicate starts, bounded network timeouts, a fixed retry delay for transient errors, and cancellation when the service stops or Telegram control is disabled.
