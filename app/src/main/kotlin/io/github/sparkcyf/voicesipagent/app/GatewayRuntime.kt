@@ -198,7 +198,7 @@ class GatewayRuntime private constructor(context: Context) {
                 onAiReport?.invoke(report.telegramMessages())
                 emitTelegramEvent(
                     "📞 انتهت مكالمة Gemini\nالنتيجة: ${report.cause?.name ?: "غير معروفة"}\n" +
-                        "الرقم: ${report.number?.let(TelegramSimCall::maskNumber) ?: "غير متاح"}\n" +
+                        "الرقم: ${report.number?.let { TelegramSimCall.maskNumber(it) } ?: "غير متاح"}\n" +
                         "الملخص: ${report.summary.take(700)}"
                 )
                 reportScheduleId?.let { id ->
