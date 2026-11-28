@@ -1,6 +1,7 @@
 package io.github.sparkcyf.voicesipagent.app
 
 import android.os.Bundle
+import android.app.Activity
 import android.Manifest
 import android.content.Intent
 import android.content.ClipData
@@ -9,6 +10,7 @@ import android.os.Build
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.IntentSenderRequest
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -74,6 +76,9 @@ import io.github.sparkcyf.voicesipagent.privileged.HealthKeys
 import io.github.sparkcyf.voicesipagent.privileged.AudioMethod
 import io.github.sparkcyf.voicesipagent.privileged.CallAccess
 import io.github.sparkcyf.voicesipagent.privileged.ShizukuConnector
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 
 class MainActivity : DialerRoleActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -355,6 +360,8 @@ private fun SettingsSection(rt: GatewayRuntime) {
     var firebaseApplicationId by remember(cur) { mutableStateOf(cur.firebaseApplicationId) }
     var firebaseResult by remember { mutableStateOf("") }
     var smsApiKey by remember { mutableStateOf("") }
+    var googleSheetsId by remember(cur) { mutableStateOf(cur.googleSheetsSpreadsheetId) }
+    var googleSheetsResult by remember { mutableStateOf("") }
     var telegramTestRunning by remember { mutableStateOf(false) }
     var telegramTestResult by remember { mutableStateOf("") }
     val telegramScope = rememberCoroutineScope()
@@ -373,6 +380,39 @@ private fun SettingsSection(rt: GatewayRuntime) {
         }
     }
     val context = LocalContext.current
+    val googleAuthLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            googleSheetsResult = t("تم إلغاء تفويض Google", "Google authorization was cancelled")
+        } else runCatching {
+            val activity = context as? Activity ?: error("Activity unavailable")
+            val auth = Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(result.data!!)
+            val token = auth.accessToken.orEmpty()
+            require(token.isNotBlank()) { "Google did not return an access token" }
+            rt.updateGoogleSheetsSettings(googleSheetsId, token) { googleSheetsResult = it }
+        }.onFailure { googleSheetsResult = t("فشل تفويض Google. تحقق من إعداد OAuth وSHA-1.", "Google authorization failed. Check OAuth and SHA-1 setup.") }
+    }
+    fun authorizeGoogleSheets() {
+        val activity = context as? Activity
+        if (activity == null || googleSheetsId.isBlank()) {
+            googleSheetsResult = t("أدخل Spreadsheet ID أولاً", "Enter the Spreadsheet ID first")
+            return
+        }
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(GoogleSheetsEventLogger.SHEETS_SCOPE)))
+            .build()
+        Identity.getAuthorizationClient(activity).authorize(request)
+            .addOnSuccessListener { auth ->
+                if (auth.hasResolution()) auth.pendingIntent?.let { pending ->
+                    googleAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                } ?: run { googleSheetsResult = t("تعذر فتح موافقة Google", "Could not open Google consent") }
+                else {
+                    val token = auth.accessToken.orEmpty()
+                    if (token.isBlank()) googleSheetsResult = t("لم يعط Google رمز وصول", "Google returned no access token")
+                    else rt.updateGoogleSheetsSettings(googleSheetsId, token) { googleSheetsResult = it }
+                }
+            }
+            .addOnFailureListener { googleSheetsResult = t("فشل تفويض Google. تحقق من إعداد OAuth وSHA-1.", "Google authorization failed. Check OAuth and SHA-1 setup") }
+    }
     val exportSipJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) runCatching {
             val json = org.json.JSONObject().apply {
@@ -467,6 +507,17 @@ private fun SettingsSection(rt: GatewayRuntime) {
         Text(if (cur.smsApiKey.isBlank()) t("لا يوجد مفتاح SMS محفوظ", "No SMS key saved") else t("مفتاح SMS محفوظ ومخفي", "Saved SMS key is hidden"), style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(value = smsApiKey, onValueChange = { smsApiKey = it }, label = { Text("SMS API key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
         Button(onClick = { rt.updateSmsApiKey(smsApiKey) }) { Text(t("حفظ مفتاح SMS", "Save SMS key")) }
+    }
+
+    Section(t("تسجيل أوامر Google Sheets", "Google Sheets command logging")) {
+        Text(t("يسجل أمر /status فقط في ورقة CommandEvents.", "Only /status is logged to the CommandEvents sheet."), style = MaterialTheme.typography.bodySmall)
+        Field("Spreadsheet ID", googleSheetsId) { googleSheetsId = it.trim() }
+        Text(if (cur.googleSheetsAccessToken.isBlank()) t("غير متصل", "Not connected") else t("متصل ومفعل", "Connected and enabled"), style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { authorizeGoogleSheets() }, enabled = googleSheetsId.isNotBlank()) { Text(t("ربط Google Sheets", "Connect Google Sheets")) }
+            OutlinedButton(onClick = { googleSheetsId = ""; rt.updateGoogleSheetsSettings("", "") { googleSheetsResult = it } }) { Text(t("فصل الربط", "Disconnect")) }
+        }
+        if (googleSheetsResult.isNotBlank()) Text(googleSheetsResult, style = MaterialTheme.typography.bodySmall)
     }
 
     Section(t("تواصل العملاء", "Customer outreach")) {
