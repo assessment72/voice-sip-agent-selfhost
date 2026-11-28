@@ -365,7 +365,7 @@ data class CallHistoryEntry(
     val phone: String, val name: String, val company: String, val cause: String,
     val startedAt: Long, val endedAt: Long, val inputText: String, val outputText: String,
     val direction: String = "",
-    val source: String = "ai",
+    val source: String = "unknown",
 )
 data class CustomerMessageEntry(
     val direction: String, val body: String, val time: Long,
@@ -1170,7 +1170,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             .map { d -> CallHistoryEntry(d.text("phone"), d.text("name"), d.text("company"),
                 d.text("cause"), d.long("startedAt"), d.long("endedAt"), d.text("inputText"), d.text("outputText"),
                 d.text("direction").ifBlank { d.text("callDirection") },
-                d.text("source").ifBlank { "ai" }) }
+                d.text("source").ifBlank { "unknown" }) }
 
     fun listCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         query("customer_messages") { it.text("customerId") == customerId }
