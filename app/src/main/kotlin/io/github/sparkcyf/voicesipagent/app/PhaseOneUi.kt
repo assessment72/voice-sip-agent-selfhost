@@ -8,6 +8,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,8 +25,11 @@ internal fun PhaseOneShell(
     setTakeover: (Boolean) -> Unit,
     roleMessage: String,
 ) {
+    val settings by rt.settingsFlow.collectAsState()
+    currentUiLang = UiLang.of(settings.uiLanguage)
     var page by remember { mutableStateOf(PhaseOnePage.HOME) }
     var selectedCustomerId by remember { mutableStateOf<String?>(null) }
+    CompositionLocalProvider(LocalLayoutDirection provides if (currentUiLang == UiLang.AR) LayoutDirection.Rtl else LayoutDirection.Ltr) {
     Column(modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Text("Voicx", style = MaterialTheme.typography.titleLarge)
@@ -55,6 +60,7 @@ internal fun PhaseOneShell(
                 )
             }
         }
+    }
     }
 }
 
