@@ -475,6 +475,8 @@ internal object SalesQuotePolicy {
     fun isSupportedCurrency(currency: String): Boolean =
         currency.trim().uppercase(Locale.ROOT) in setOf("SAR", "YER", "USD")
 
+    fun isValidValidityDays(days: Int): Boolean = days in 1..90
+
     fun mayAdvanceCampaign(status: String): Boolean = status !in setOf("cancelled", "completed")
 }
 
@@ -1339,7 +1341,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         require(draft.product.isNotBlank()) { "وصف المنتج مطلوب" }
         require(draft.unit.isNotBlank()) { "وحدة القياس مطلوبة" }
         val amounts = SalesQuotePolicy.calculateAmounts(draft.quantity, draft.unitPrice)
-        require(draft.validityDays in 1..90) { "صلاحية العرض يجب أن تكون بين يوم و90 يوماً" }
+        require(SalesQuotePolicy.isValidValidityDays(draft.validityDays)) { "صلاحية العرض يجب أن تكون بين يوم و90 يوماً" }
         val currency = draft.currency.trim().uppercase(Locale.ROOT)
         require(SalesQuotePolicy.isSupportedCurrency(currency)) { "العملة يجب أن تكون SAR أو YER أو USD" }
         val phone = PhoneNumberNormalizer.normalizeYemen(draft.customerPhone)
