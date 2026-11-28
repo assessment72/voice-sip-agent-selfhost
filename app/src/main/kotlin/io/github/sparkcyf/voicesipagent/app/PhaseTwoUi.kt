@@ -215,7 +215,8 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
             Button(onClick = {
                 val at = runAt
                 if (customerId.isBlank() || phone.isBlank() || message.isBlank() || at == null) result = "أكمل بيانات العميل والرسالة وحدد الموعد."
-                else if (at <= System.currentTimeMillis()) result = "موعد الإرسال يجب أن يكون في المستقبل."\n                else rt.saveSmsSchedule(SmsSchedule(customerId = customerId, phone = phone, runAt = at, message = message, note = note)) { result = it }
+                else if (at <= System.currentTimeMillis()) result = "موعد الإرسال يجب أن يكون في المستقبل."
+                else rt.saveSmsSchedule(SmsSchedule(customerId = customerId, phone = phone, runAt = at, message = message, note = note)) { result = it }
             }) { Text("حفظ رسالة مجدولة") }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
@@ -229,6 +230,11 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
             }) { Text("إنشاء الرسائل الثلاث وجدولة الأولى") }
             Button(onClick = { rt.listCustomerSmsSequences { sequenceReport = it } }) { Text("تحديث تسلسلات الرسائل") }
             Text(sequenceReport, style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(cancelSmsId, { cancelSmsId = it }, Modifier.fillMaxWidth(), label = { Text("معرّف موعد SMS للإلغاء") }, singleLine = true)
+            OutlinedButton(onClick = {
+                if (cancelSmsId.isBlank()) result = "أدخل معرّف موعد SMS."
+                else rt.cancelSmsSchedule(cancelSmsId) { cancelled -> result = if (cancelled) "تم إلغاء موعد SMS." else "لم يتم العثور على موعد SMS قابل للإلغاء." }
+            }) { Text("إلغاء موعد SMS") }
             Text("يتم حفظ المسودات أولاً ثم جدولة الرسالة الأولى. لا ترسل الصفحة رسالة فورية دون إجراء مجدول.", style = MaterialTheme.typography.bodySmall)
         }
     }
