@@ -15,7 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, SETTINGS }
+internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, SETTINGS }
 
 @Composable
 internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
@@ -25,6 +25,8 @@ internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Un
                 PhaseOnePage.CALLS to t("Звонки", "Calls"), PhaseOnePage.SETTINGS to t("Настройки", "Settings")),
             listOf(PhaseOnePage.GEMINI to "Gemini", PhaseOnePage.SCHEDULES to t("Расписание", "Schedules"),
                 PhaseOnePage.FOLLOWUPS to t("Напоминания", "Follow-ups"), PhaseOnePage.MESSAGES to t("Сообщения", "Messages")),
+            listOf(PhaseOnePage.CAMPAIGNS to t("Кампании", "Campaigns"), PhaseOnePage.SALES to t("Продажи", "Sales"),
+                PhaseOnePage.QUOTES to t("Котировки", "Quotes")),
         ).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 row.forEach { (p, label) ->
@@ -45,6 +47,7 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
         PhaseOnePage.DETAIL -> CustomerDetailPage(rt, customerId, onBack)
         PhaseOnePage.CALLS -> CallsPage(rt, onOpenCustomer)
         PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES -> PhaseTwoContent(rt, page)
+        PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES -> PhaseThreeContent(rt, page)
         PhaseOnePage.SETTINGS -> Unit
     }
 }
