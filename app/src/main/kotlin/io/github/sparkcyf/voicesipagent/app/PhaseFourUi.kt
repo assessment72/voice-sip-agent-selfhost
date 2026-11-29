@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -150,6 +152,8 @@ private fun ReportsPage(rt: GatewayRuntime) {
 @Composable
 private fun BackupPage(rt: GatewayRuntime) {
     var status by remember { mutableStateOf("") }
+    var pendingImport by remember { mutableStateOf<Uri?>(null) }
+    var importing by remember { mutableStateOf(false) }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/vnd.sqlite3"),
     ) { uri: Uri? ->
@@ -159,8 +163,8 @@ private fun BackupPage(rt: GatewayRuntime) {
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) status = "تم إلغاء الاستيراد."
-        else rt.importLocalDatabase(uri) { status = it }
+        if (uri == null) status = "تم إلغاء اختيار ملف النسخة الاحتياطية."
+        else pendingImport = uri
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -173,12 +177,36 @@ private fun BackupPage(rt: GatewayRuntime) {
         }
         OutlinedButton(onClick = {
             importLauncher.launch(arrayOf("application/vnd.sqlite3", "application/octet-stream", "*/*"))
-        }) { Text("استيراد نسخة SQLite") }
+        }, enabled = !importing) { Text("استيراد نسخة SQLite") }
         Text(
             "الاستيراد ينشئ نسخة محلية احتياطية قبل استبدال البيانات. ملف SQLite لا يتضمن أسرار Telegram أو Gemini أو SMS. أوقف العمليات الحساسة أثناء الاستيراد.",
             style = MaterialTheme.typography.bodySmall,
         )
         if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
+    }
+    pendingImport?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { if (!importing) pendingImport = null },
+            title = { Text("تأكيد استعادة النسخة الاحتياطية") },
+            text = { Text("سيتم إنشاء نسخة احتياطية محلية من قاعدة البيانات الحالية ثم استبدال بيانات التطبيق بمحتوى الملف المختار. أوقف الحملات والمهام الحساسة قبل المتابعة. لا يمكن التراجع عن الاستبدال من هذه الشاشة.") },
+            confirmButton = {
+                TextButton(
+                    enabled = !importing,
+                    onClick = {
+                        importing = true
+                        status = "جارٍ التحقق من النسخة واستعادة قاعدة البيانات…"
+                        rt.importLocalDatabase(uri) { result ->
+                            status = result
+                            importing = false
+                            pendingImport = null
+                        }
+                    },
+                ) { Text(if (importing) "جارٍ الاستيراد…" else "تأكيد الاستعادة") }
+            },
+            dismissButton = {
+                TextButton(enabled = !importing, onClick = { pendingImport = null }) { Text("إلغاء") }
+            },
+        )
     }
 }
 
