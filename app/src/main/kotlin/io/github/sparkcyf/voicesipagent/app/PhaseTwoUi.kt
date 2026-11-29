@@ -16,9 +16,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** Date and time are selected in the device's local time zone; stored as epoch milliseconds. */
 private fun choosePhaseTwoDateTime(context: Context, onSelected: (Long) -> Unit) {
@@ -74,6 +78,7 @@ private fun PhaseTwoCard(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun GeminiManagementPage(rt: GatewayRuntime) {
+    val scope = rememberCoroutineScope()
     val settings by rt.settingsFlow.collectAsState()
     var apiKey by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var model by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
@@ -82,6 +87,7 @@ private fun GeminiManagementPage(rt: GatewayRuntime) {
     var firstInstruction by remember { mutableStateOf("") }
     var reminderInstruction by remember { mutableStateOf("") }
     var busyInstruction by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         rt.loadCallInstructionTemplates { templates ->
             firstInstruction = templates["first"].orEmpty()
@@ -91,30 +97,33 @@ private fun GeminiManagementPage(rt: GatewayRuntime) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PhaseTwoCard("إعداد اتصال Gemini Live") {
-            OutlinedTextField(apiKey, { apiKey = it }, Modifier.fillMaxWidth(), label = { Text("مفتاح Gemini API") }, singleLine = true)
+            OutlinedTextField(apiKey, { apiKey = it }, Modifier.fillMaxWidth(), label = { Text("مفتاح Gemini API") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), label = { Text("اسم النموذج") }, singleLine = true)
             Text("سرعة الصوت: ${"%.2f".format(speechRate)}×")
             Slider(value = speechRate, onValueChange = { speechRate = it }, valueRange = 0.8f..1.25f)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
+                    if (busy) return@Button
+                    busy = true
                     rt.updateGeminiSettings(apiKey, model, speechRate)
                     result = "تم إرسال إعدادات Gemini للحفظ."
-                }) { Text("حفظ الإعدادات") }
-                OutlinedButton(onClick = { rt.checkAiConnection { result = it } }) { Text("اختبار الاتصال") }
+                    busy = false
+                }, enabled = !busy) { Text("حفظ الإعدادات") }
+                OutlinedButton(onClick = { if (!busy) rt.checkAiConnection { value -> scope.launch(Dispatchers.Main) { result = value } } }, enabled = !busy) { Text("اختبار الاتصال") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("الرد الآلي على المكالمات الواردة")
-                Switch(checked = settings.aiAutoAnswer, onCheckedChange = { enabled -> rt.setAiAutoAnswer(enabled) { result = it } })
+                Switch(checked = settings.aiAutoAnswer, onCheckedChange = { enabled -> rt.setAiAutoAnswer(enabled) { value -> scope.launch(Dispatchers.Main) { result = value } } })
             }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
         PhaseTwoCard("تعليمات المكالمات") {
             OutlinedTextField(firstInstruction, { firstInstruction = it }, Modifier.fillMaxWidth(), label = { Text("تعليمات المكالمة الأولى") }, minLines = 3)
-            Button(onClick = { rt.saveCallInstructionTemplate("first", firstInstruction) { result = it } }) { Text("حفظ تعليمات المكالمة الأولى") }
+            Button(onClick = { rt.saveCallInstructionTemplate("first", firstInstruction) { value -> scope.launch(Dispatchers.Main) { result = value } } }) { Text("حفظ تعليمات المكالمة الأولى") }
             OutlinedTextField(reminderInstruction, { reminderInstruction = it }, Modifier.fillMaxWidth(), label = { Text("تعليمات التذكير") }, minLines = 3)
-            Button(onClick = { rt.saveCallInstructionTemplate("reminder", reminderInstruction) { result = it } }) { Text("حفظ تعليمات التذكير") }
+            Button(onClick = { rt.saveCallInstructionTemplate("reminder", reminderInstruction) { value -> scope.launch(Dispatchers.Main) { result = value } } }) { Text("حفظ تعليمات التذكير") }
             OutlinedTextField(busyInstruction, { busyInstruction = it }, Modifier.fillMaxWidth(), label = { Text("تعليمات إعادة الاتصال عند الانشغال") }, minLines = 3)
-            Button(onClick = { rt.saveCallInstructionTemplate("busy_retry", busyInstruction) { result = it } }) { Text("حفظ تعليمات إعادة الاتصال") }
+            Button(onClick = { rt.saveCallInstructionTemplate("busy_retry", busyInstruction) { value -> scope.launch(Dispatchers.Main) { result = value } } }) { Text("حفظ تعليمات إعادة الاتصال") }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
     }
@@ -122,6 +131,7 @@ private fun GeminiManagementPage(rt: GatewayRuntime) {
 
 @Composable
 private fun SchedulesManagementPage(rt: GatewayRuntime) {
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var customerId by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
@@ -143,17 +153,19 @@ private fun SchedulesManagementPage(rt: GatewayRuntime) {
             Button(onClick = {
                 val at = runAt
                 if (at == null) result = "حدد موعد الاتصال أولاً."
-                else rt.saveManualCallSchedule(customerId, phone, at, note, recurrence, recurrenceUntil) { result = it }
+                else if (recurrence !in setOf("none", "daily", "weekly", "monthly", "يومي", "أسبوعي", "شهري")) result = "اختر تكراراً صحيحاً."
+                else if (recurrence == "none" && recurrenceUntil != null) result = "لا يمكن تحديد انتهاء التكرار بدون تكرار."
+                else rt.saveManualCallSchedule(customerId, phone, at, note, recurrence, recurrenceUntil) { value -> scope.launch(Dispatchers.Main) { result = value; rt.listAllSchedules { reportValue -> scope.launch(Dispatchers.Main) { report = reportValue } } } }
             }) { Text("حفظ الموعد") }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
         PhaseTwoCard("المواعيد المسجلة") {
-            Button(onClick = { rt.listAllSchedules { report = it } }) { Text("تحديث القائمة") }
+            Button(onClick = { rt.listAllSchedules { value -> scope.launch(Dispatchers.Main) { report = value } } }) { Text("تحديث القائمة") }
             Text(report, style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(cancelId, { cancelId = it }, Modifier.fillMaxWidth(), label = { Text("معرّف موعد الاتصال للإلغاء") }, singleLine = true)
             OutlinedButton(onClick = {
                 if (cancelId.isBlank()) result = "أدخل معرّف الموعد."
-                else rt.cancelCallSchedule(cancelId) { cancelled -> result = if (cancelled) "تم إلغاء الموعد." else "لم يتم العثور على موعد قابل للإلغاء." }
+                else rt.cancelCallSchedule(cancelId) { cancelled -> scope.launch(Dispatchers.Main) { result = if (cancelled) "تم إلغاء الموعد." else "لم يتم العثور على موعد قابل للإلغاء."; rt.listAllSchedules { value -> scope.launch(Dispatchers.Main) { report = value } } } }
             }) { Text("إلغاء موعد الاتصال") }
         }
     }
@@ -161,6 +173,7 @@ private fun SchedulesManagementPage(rt: GatewayRuntime) {
 
 @Composable
 private fun FollowupsManagementPage(rt: GatewayRuntime) {
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var phone by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
@@ -175,15 +188,15 @@ private fun FollowupsManagementPage(rt: GatewayRuntime) {
             OutlinedButton(onClick = { choosePhaseTwoDateTime(context) { smsAt = it } }) { Text("موعد الرسالة: ${phaseTwoDateLabel(smsAt)}") }
             Button(onClick = {
                 if (phone.isBlank() || (callAt == null && smsAt == null)) result = "أدخل رقم العميل وحدد موعد اتصال أو رسالة على الأقل."
-                else rt.followUp(phone, callAt, smsAt, note) { result = it }
+                else rt.followUp(phone, callAt, smsAt, note) { value -> scope.launch(Dispatchers.Main) { result = value } }
             }) { Text("حفظ المتابعة") }
             OutlinedButton(onClick = {
                 if (phone.isBlank()) result = "أدخل رقم العميل أولاً."
-                else rt.markInterested(phone, note) { result = it }
+                else rt.markInterested(phone, note) { value -> scope.launch(Dispatchers.Main) { result = value } }
             }) { Text("العميل مهتم — تحويل للإدارة وإيقاف التذكيرات") }
             OutlinedButton(onClick = {
                 if (phone.isBlank()) result = "أدخل رقم العميل أولاً."
-                else rt.pauseCustomer(phone, note.ifBlank { "إيقاف يدوي من التطبيق" }) { result = it }
+                else rt.pauseCustomer(phone, note.ifBlank { "إيقاف يدوي من التطبيق" }) { value -> scope.launch(Dispatchers.Main) { result = value } }
             }) { Text("إيقاف تذكيرات العميل") }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
@@ -195,6 +208,7 @@ private fun FollowupsManagementPage(rt: GatewayRuntime) {
 
 @Composable
 private fun MessagesManagementPage(rt: GatewayRuntime) {
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var phone by remember { mutableStateOf("") }
     var customerId by remember { mutableStateOf("") }
@@ -216,7 +230,7 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
                 val at = runAt
                 if (customerId.isBlank() || phone.isBlank() || message.isBlank() || at == null) result = "أكمل بيانات العميل والرسالة وحدد الموعد."
                 else if (at <= System.currentTimeMillis()) result = "موعد الإرسال يجب أن يكون في المستقبل."
-                else rt.saveSmsSchedule(SmsSchedule(customerId = customerId, phone = phone, runAt = at, message = message, note = note)) { result = it }
+                else rt.saveSmsSchedule(SmsSchedule(customerId = customerId, phone = phone, runAt = at, message = message, note = note)) { value -> scope.launch(Dispatchers.Main) { result = value } }
             }) { Text("حفظ رسالة مجدولة") }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
@@ -226,14 +240,14 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
             Button(onClick = {
                 val at = sequenceAt
                 if (phone.isBlank() || at == null) result = "أدخل رقم العميل وحدد موعد الرسالة الأولى."
-                else rt.prepareCustomerSmsSequence(phone, at) { result = it }
+                else rt.prepareCustomerSmsSequence(phone, at) { value -> scope.launch(Dispatchers.Main) { result = value; rt.listCustomerSmsSequences { reportValue -> scope.launch(Dispatchers.Main) { sequenceReport = reportValue } } } }
             }) { Text("إنشاء الرسائل الثلاث وجدولة الأولى") }
-            Button(onClick = { rt.listCustomerSmsSequences { sequenceReport = it } }) { Text("تحديث تسلسلات الرسائل") }
+            Button(onClick = { rt.listCustomerSmsSequences { value -> scope.launch(Dispatchers.Main) { sequenceReport = value } } }) { Text("تحديث تسلسلات الرسائل") }
             Text(sequenceReport, style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(cancelSmsId, { cancelSmsId = it }, Modifier.fillMaxWidth(), label = { Text("معرّف موعد SMS للإلغاء") }, singleLine = true)
             OutlinedButton(onClick = {
                 if (cancelSmsId.isBlank()) result = "أدخل معرّف موعد SMS."
-                else rt.cancelSmsSchedule(cancelSmsId) { cancelled -> result = if (cancelled) "تم إلغاء موعد SMS." else "لم يتم العثور على موعد SMS قابل للإلغاء." }
+                else rt.cancelSmsSchedule(cancelSmsId) { cancelled -> scope.launch(Dispatchers.Main) { result = if (cancelled) "تم إلغاء موعد SMS." else "لم يتم العثور على موعد SMS قابل للإلغاء."; rt.listCustomerSmsSequences { value -> scope.launch(Dispatchers.Main) { sequenceReport = value } } } }
             }) { Text("إلغاء موعد SMS") }
             Text("يتم حفظ المسودات أولاً ثم جدولة الرسالة الأولى. لا ترسل الصفحة رسالة فورية دون إجراء مجدول.", style = MaterialTheme.typography.bodySmall)
         }

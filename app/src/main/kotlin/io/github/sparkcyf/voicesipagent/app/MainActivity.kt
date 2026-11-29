@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -112,6 +113,10 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
     val cur by rt.settingsFlow.collectAsState()
     var phasePage by remember { mutableStateOf(PhaseOnePage.HOME) }
     var selectedCustomerId by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = phasePage == PhaseOnePage.DETAIL) {
+        selectedCustomerId = null
+        phasePage = PhaseOnePage.CUSTOMERS
+    }
     currentUiLang = UiLang.of(cur.uiLanguage)
     CompositionLocalProvider(LocalLayoutDirection provides if (currentUiLang == UiLang.AR) LayoutDirection.Rtl else LayoutDirection.Ltr) {
     Column(
@@ -119,7 +124,7 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("GSMtoSIP", style = MaterialTheme.typography.headlineSmall)
+            Text("Voice SIP Agent", style = MaterialTheme.typography.headlineSmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val lang = UiLang.of(cur.uiLanguage)
                 TextButton(onClick = { rt.setUiLanguage("ru") }, enabled = lang != UiLang.RU) { Text("РУ") }
@@ -128,14 +133,17 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                 InfoButton("language")
             }
         }
-        PhaseOneNavigation(phasePage) { phasePage = it }
+        PhaseOneNavigation(phasePage) {
+            if (it != PhaseOnePage.DETAIL) selectedCustomerId = null
+            phasePage = it
+        }
         if (phasePage != PhaseOnePage.SETTINGS) {
             PhaseOneContent(
                 rt = rt,
                 page = phasePage,
                 customerId = selectedCustomerId,
                 onOpenCustomer = { id -> selectedCustomerId = id; phasePage = PhaseOnePage.DETAIL },
-                onBack = { phasePage = PhaseOnePage.CUSTOMERS },
+                onBack = { selectedCustomerId = null; phasePage = PhaseOnePage.CUSTOMERS },
             )
         } else {
         Section(t("Перехват", "Takeover"), info = "takeover") {

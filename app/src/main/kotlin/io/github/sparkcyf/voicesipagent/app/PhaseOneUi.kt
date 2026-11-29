@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, SETTINGS }
@@ -20,10 +21,10 @@ internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHED
 internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf(
-            listOf(PhaseOnePage.HOME to "الرئيسية", PhaseOnePage.CUSTOMERS to "العملاء",
-                PhaseOnePage.CALLS to "المكالمات", PhaseOnePage.SETTINGS to "الإعدادات"),
-            listOf(PhaseOnePage.GEMINI to "Gemini", PhaseOnePage.SCHEDULES to "المواعيد",
-                PhaseOnePage.FOLLOWUPS to "المتابعات", PhaseOnePage.MESSAGES to "الرسائل"),
+            listOf(PhaseOnePage.HOME to t("Главная", "Home"), PhaseOnePage.CUSTOMERS to t("Клиенты", "Customers"),
+                PhaseOnePage.CALLS to t("Звонки", "Calls"), PhaseOnePage.SETTINGS to t("Настройки", "Settings")),
+            listOf(PhaseOnePage.GEMINI to "Gemini", PhaseOnePage.SCHEDULES to t("Расписание", "Schedules"),
+                PhaseOnePage.FOLLOWUPS to t("Напоминания", "Follow-ups"), PhaseOnePage.MESSAGES to t("Сообщения", "Messages")),
         ).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 row.forEach { (p, label) ->
@@ -53,10 +54,17 @@ private fun DashboardPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     val health by rt.health.collectAsState()
     var count by remember { mutableStateOf(0L) }
     var recent by remember { mutableStateOf(emptyList<VoicxCustomer>()) }
-    LaunchedEffect(rt) { withContext(Dispatchers.IO) {
-        count = rt.localDatabaseCustomerCount()
-        recent = rt.localDatabaseCustomerOptions(5, 0)
-    } }
+    var loading by remember { mutableStateOf(true) }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(rt, refresh) {
+        loading = true
+        val loaded = withContext(Dispatchers.IO) {
+            rt.localDatabaseCustomerCount() to rt.localDatabaseCustomerOptions(5, 0)
+        }
+        count = loaded.first
+        recent = loaded.second
+        loading = false
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("مركز العمليات", style = MaterialTheme.typography.headlineSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -72,7 +80,9 @@ private fun DashboardPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
             }
         }
         Text("أحدث العملاء", style = MaterialTheme.typography.titleMedium)
-        recent.forEach { CustomerCard(it) { it.id?.let(onOpenCustomer) } }
+        if (loading) CircularProgressIndicator()
+        else if (recent.isEmpty()) Text("لا توجد بيانات عملاء بعد.")
+        else recent.forEach { CustomerCard(it) { it.id?.let(onOpenCustomer) } }
     }
 }
 
@@ -91,14 +101,18 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     var showAdd by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val importJson = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) rt.importCustomersJson(uri) { result -> message = result; refresh++ }
+        if (uri != null) rt.importCustomersJson(uri) { result -> scope.launch { message = result; refresh++ } }
     }
     LaunchedEffect(query, refresh) {
+        loading = true
         data = withContext(Dispatchers.IO) {
             if (query.isBlank()) rt.localDatabaseCustomerOptions(100, 0)
             else rt.searchLocalCustomers(query, 100)
         }
+        loading = false
     }
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -109,7 +123,8 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
             }
         }
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("بحث بالاسم أو الهاتف أو الشركة") }, singleLine = true)
-        Text("الإجمالي: ${rt.localDatabaseCustomerCount()} • النتائج: ${data.size}", style = MaterialTheme.typography.bodySmall)
+        Text("النتائج: ${data.size}", style = MaterialTheme.typography.bodySmall)
+        if (loading) CircularProgressIndicator()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             data.forEach { c -> CustomerCard(c) { c.id?.let(onOpenCustomer) } }
         }
@@ -117,9 +132,11 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     }
     if (showAdd) CustomerForm(null, { showAdd = false }) { c ->
         rt.saveCustomer(c) { result ->
-            message = if (result.startsWith("خطأ")) result else "تم حفظ العميل بنجاح."
-            showAdd = false
-            refresh++
+            scope.launch {
+                message = if (result.startsWith("خطأ")) result else "تم حفظ العميل بنجاح."
+                showAdd = false
+                refresh++
+            }
         }
     }
 }
@@ -145,14 +162,26 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
     var messages by remember(id) { mutableStateOf(emptyList<CustomerMessageEntry>()) }
     var edit by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
-    LaunchedEffect(id) { if (!id.isNullOrBlank()) withContext(Dispatchers.IO) {
-        customer = rt.localCustomer(id)
-        customer?.let { calls = rt.localCallHistory(it.phone, 20); messages = rt.localCustomerMessages(it.id.orEmpty(), 20) }
-    } }
+    var loading by remember(id) { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(id) {
+        if (!id.isNullOrBlank()) {
+            val loaded = withContext(Dispatchers.IO) {
+                val loadedCustomer = rt.localCustomer(id)
+                loadedCustomer to loadedCustomer?.let {
+                    rt.localCallHistory(it.phone, 20) to rt.localCustomerMessages(it.id.orEmpty(), 20)
+                }
+            }
+            customer = loaded.first
+            loaded.second?.let { (loadedCalls, loadedMessages) -> calls = loadedCalls; messages = loadedMessages }
+        }
+        loading = false
+    }
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         TextButton(onClick = onBack) { Text("رجوع إلى العملاء") }
         val c = customer
-        if (c == null) Text("تعذر العثور على العميل.")
+        if (loading) CircularProgressIndicator()
+        else if (c == null) Text("تعذر العثور على العميل.")
         else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(c.name, style = MaterialTheme.typography.headlineSmall)
@@ -177,9 +206,15 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
             } } }
             if (notice.isNotBlank()) Text(notice)
             if (edit) CustomerForm(c, { edit = false }) { updated ->
-                rt.saveCustomer(updated.copy(id = c.id, createdAt = c.createdAt)) {
-                    notice = if (it.startsWith("خطأ")) it else "تم تحديث بيانات العميل."
-                    customer = updated.copy(id = c.id); edit = false
+                rt.saveCustomer(updated.copy(id = c.id, createdAt = c.createdAt)) { result ->
+                    scope.launch {
+                        notice = if (result.startsWith("خطأ")) result else "تم تحديث بيانات العميل."
+                        customer = updated.copy(id = c.id); edit = false
+                        if (!result.startsWith("خطأ")) {
+                            calls = withContext(Dispatchers.IO) { rt.localCallHistory(updated.phone, 20) }
+                            messages = withContext(Dispatchers.IO) { rt.localCustomerMessages(c.id.orEmpty(), 20) }
+                        }
+                    }
                 }
             }
         }
@@ -248,7 +283,13 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
     var calls by remember { mutableStateOf(emptyList<CallHistoryEntry>()) }
     var source by remember { mutableStateOf("all") }
     var direction by remember { mutableStateOf("all") }
-    LaunchedEffect(rt) { withContext(Dispatchers.IO) { calls = rt.localCallHistory(null, 200) } }
+    var loading by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(rt) {
+        loading = true
+        calls = withContext(Dispatchers.IO) { rt.localCallHistory(null, 200) }
+        loading = false
+    }
     val visible = calls.filter { item ->
         val sourceMatches = source == "all" || item.source == source
         val directionValue = item.direction.lowercase()
@@ -276,13 +317,19 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
             FilterChip(selected = direction == "outbound", onClick = { direction = "outbound" }, label = { Text("صادرة") })
         }
         Text("السجل (${visible.size})", style = MaterialTheme.typography.titleMedium)
+        if (loading) CircularProgressIndicator()
         if (visible.isEmpty()) {
             Text(if (source == "sip") "لا توجد مكالمات SIP محفوظة بعد."
                 else if (source == "ai") "لا توجد مكالمات ذكاء اصطناعي محفوظة بعد."
                 else "لا توجد مكالمات محفوظة حسب عوامل التصفية المحددة.")
         } else {
             visible.forEach { item ->
-                CallCard(item) { rt.searchLocalCustomers(item.phone, 1).firstOrNull()?.id?.let(onOpenCustomer) }
+                CallCard(item) {
+                    scope.launch {
+                        val customer = withContext(Dispatchers.IO) { rt.searchLocalCustomers(item.phone, 1).firstOrNull() }
+                        customer?.id?.let(onOpenCustomer)
+                    }
+                }
             }
         }
     }
