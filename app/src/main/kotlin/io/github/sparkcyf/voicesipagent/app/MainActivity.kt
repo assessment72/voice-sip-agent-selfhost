@@ -87,16 +87,7 @@ class MainActivity : DialerRoleActivity() {
         val runtime = GatewayRuntime.get(this)
         GatewayService.start(this)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme(
-                primary = Color(0xFF8AB4D6), secondary = Color(0xFF63C7B8),
-                tertiary = Color(0xFFFFC078), background = Color(0xFF101923),
-                surface = Color(0xFF172431), surfaceVariant = Color(0xFF263746),
-            ) else lightColorScheme(
-                primary = Color(0xFF173B57), onPrimary = Color(0xFFFFFFFF),
-                secondary = Color(0xFF087F78), onSecondary = Color(0xFFFFFFFF),
-                tertiary = Color(0xFFB56A2A), background = Color(0xFFF3F6F9),
-                surface = Color(0xFFFFFFFF), surfaceVariant = Color(0xFFE6EDF2),
-            )) {
+            VoicxTheme {
                 val message by roleMessage.collectAsState()
                 Scaffold { pad -> Screen(runtime, Modifier.padding(pad), ::requestDialer, ::switchDialer,
                     ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message) }
@@ -123,8 +114,9 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        VoicxBanner("Voicx", "Voice SIP Agent")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Voice SIP Agent", style = MaterialTheme.typography.headlineSmall)
+            Text(when (currentUiLang) { UiLang.RU -> "Язык"; UiLang.EN -> "Language"; UiLang.AR -> "اللغة" }, style = MaterialTheme.typography.titleMedium)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val lang = UiLang.of(cur.uiLanguage)
                 TextButton(onClick = { rt.setUiLanguage("ru") }, enabled = lang != UiLang.RU) { Text("РУ") }

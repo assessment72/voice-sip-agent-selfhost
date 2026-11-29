@@ -33,7 +33,7 @@ class GatewayDialerActivity : DialerRoleActivity() {
                 setShowWhenLocked(health.holdsDialer && health.calls.count > 0)
                 setTurnScreenOn(health.holdsDialer && health.calls.incoming)
             }
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            VoicxTheme {
                 Scaffold { inset ->
                     Column(Modifier.fillMaxSize().padding(inset).padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {

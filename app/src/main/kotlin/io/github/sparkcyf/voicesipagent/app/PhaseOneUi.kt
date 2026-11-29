@@ -1,6 +1,10 @@
 package io.github.sparkcyf.voicesipagent.app
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -17,24 +21,34 @@ import kotlinx.coroutines.withContext
 
 internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, CONSENT, SETTINGS }
 
+private fun navLabel(ru: String, en: String, ar: String) = when (currentUiLang) { UiLang.RU -> ru; UiLang.EN -> en; UiLang.AR -> ar }
+
 @Composable
 internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         listOf(
-            listOf(PhaseOnePage.HOME to t("Главная", "Home"), PhaseOnePage.CUSTOMERS to t("Клиенты", "Customers"),
-                PhaseOnePage.CALLS to t("Звонки", "Calls"), PhaseOnePage.SETTINGS to t("Настройки", "Settings")),
-            listOf(PhaseOnePage.GEMINI to "Gemini", PhaseOnePage.SCHEDULES to t("Расписание", "Schedules"),
-                PhaseOnePage.FOLLOWUPS to t("Напоминания", "Follow-ups"), PhaseOnePage.MESSAGES to t("Сообщения", "Messages")),
-            listOf(PhaseOnePage.CAMPAIGNS to t("Кампании", "Campaigns"), PhaseOnePage.SALES to t("Продажи", "Sales"),
-                PhaseOnePage.QUOTES to t("Котировки", "Quotes")),
-            listOf(PhaseOnePage.TELEGRAM to "Telegram", PhaseOnePage.REPORTS to t("التقارير", "Reports"),
-                PhaseOnePage.BACKUP to t("النسخ الاحتياطي", "Backup"), PhaseOnePage.DIAGNOSTICS to t("التشخيص", "Diagnostics")),
-            listOf(PhaseOnePage.CONSENT to t("الموافقات", "Consent")),
+            listOf(PhaseOnePage.HOME to navLabel("Главная", "Home", "الرئيسية"), PhaseOnePage.CUSTOMERS to navLabel("Клиенты", "Customers", "العملاء"),
+                PhaseOnePage.CALLS to navLabel("Звонки", "Calls", "المكالمات"), PhaseOnePage.SETTINGS to navLabel("Настройки", "Settings", "الإعدادات")),
+            listOf(PhaseOnePage.GEMINI to "Gemini", PhaseOnePage.SCHEDULES to navLabel("Расписание", "Schedules", "المواعيد"),
+                PhaseOnePage.FOLLOWUPS to navLabel("Напоминания", "Follow-ups", "المتابعات"), PhaseOnePage.MESSAGES to navLabel("Сообщения", "Messages", "الرسائل")),
+            listOf(PhaseOnePage.CAMPAIGNS to navLabel("Кампании", "Campaigns", "الحملات"), PhaseOnePage.SALES to navLabel("Продажи", "Sales", "المبيعات"),
+                PhaseOnePage.QUOTES to navLabel("Котировки", "Quotes", "عروض الأسعار")),
+            listOf(PhaseOnePage.TELEGRAM to "Telegram", PhaseOnePage.REPORTS to navLabel("Отчёты", "Reports", "التقارير"),
+                PhaseOnePage.BACKUP to navLabel("Резервные копии", "Backup", "النسخ الاحتياطي"), PhaseOnePage.DIAGNOSTICS to navLabel("Диагностика", "Diagnostics", "التشخيص"),
+                PhaseOnePage.CONSENT to navLabel("Согласия", "Consent", "الموافقات")),
         ).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { (p, label) ->
-                    if (p == page) Button(onClick = { onPage(p) }, modifier = Modifier.weight(1f)) { Text(label) }
-                    else OutlinedButton(onClick = { onPage(p) }, modifier = Modifier.weight(1f)) { Text(label) }
+                    FilterChip(
+                        selected = p == page,
+                        onClick = { onPage(p) },
+                        label = { Text(label, maxLines = 1) },
+                        shape = RoundedCornerShape(50),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    )
                 }
             }
         }
