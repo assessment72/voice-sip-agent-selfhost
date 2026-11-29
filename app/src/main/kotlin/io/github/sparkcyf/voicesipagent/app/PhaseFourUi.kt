@@ -126,6 +126,7 @@ private fun ReportsPage(rt: GatewayRuntime) {
             "التشغيل التلقائي والمواعيد" to rt.automaticSchedulingReport(),
             "المهام التي تحتاج مراجعة" to rt.scheduleReconciliationReport(),
             "طلبات الإدارة" to rt.salesAdminLeadsReport(),
+            "سجل موافقات التواصل وتغييراتها" to rt.contactConsentAuditReport(),
             "سجل مكالمات SIM" to rt.telegramAccountReport(),
         )
     }
