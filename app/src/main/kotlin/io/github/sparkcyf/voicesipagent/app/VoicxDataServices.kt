@@ -593,6 +593,21 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             compareByDescending<LocalDocument> { it.long("createdAt") }.thenByDescending { it.id }
         ).take(limit.coerceIn(1, 500))
 
+    /** Report datasets built from stored records only; empty collections produce empty datasets. */
+    internal fun reportDatasets(): List<ReportDataset> {
+        val names = query("campaigns").associate { it.id to it.text("name") }
+        return listOf(
+            ReportDatasets.calls(query("call_summaries")),
+            ReportDatasets.customers(query("customers").mapNotNull(::from)),
+            ReportDatasets.messages(query("customer_messages")),
+            ReportDatasets.campaigns(query("campaign_customers"), names),
+            ReportDatasets.quotes(query("sales_quote_drafts")),
+        )
+    }
+
+    internal fun reportCampaigns(): List<Pair<String, String>> =
+        query("campaigns").sortedByDescending { it.long("createdAt") }.map { it.id to it.text("name").ifBlank { it.id } }
+
     internal fun consentCenterSnapshot(): ConsentCenterSnapshot = ConsentCenterModel.build(
         query("contact_suppressions"), query("contact_channel_suppressions"), query("contact_consent_audit"),
         customers = query("customers").mapNotNull(::from),

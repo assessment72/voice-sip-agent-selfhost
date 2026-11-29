@@ -458,6 +458,7 @@ class GatewayRuntime private constructor(context: Context) {
 
     private fun periodicCheck() {
         if (healthCheck == null) return
+        runAutomaticReports()
         // Keep a long-running scheduled customer conversation leased so another recovery
         // worker cannot mistake it for an abandoned call and dial the same customer again.
         val activeScheduledCallId = synchronized(scheduledCallLock) { scheduledCallId }
@@ -1673,6 +1674,40 @@ class GatewayRuntime private constructor(context: Context) {
     }.getOrElse { "تعذر قراءة مهام المصالحة: ${it.javaClass.simpleName}" }
     fun salesAdminLeadsReport(): String = runCatching { customers.salesAdminLeadsReport() }.getOrElse { "تعذر تحميل طلبات الإدارة: ${it.javaClass.simpleName}" }
     internal fun consentCenterSnapshot(): ConsentCenterSnapshot = customers.consentCenterSnapshot()
+    internal fun reportDatasets(): List<ReportDataset> = customers.reportDatasets()
+    internal fun reportCampaigns(): List<Pair<String, String>> = customers.reportCampaigns()
+    internal val reportScheduleState by lazy { ReportScheduleState(app) }
+
+    /** Sends the daily/weekly/monthly reports that became due. Failures never break the worker loop. */
+    private fun runAutomaticReports() = runCatching {
+        val state = reportScheduleState
+        if (!state.enabled()) return@runCatching
+        val zone = java.time.ZoneId.systemDefault()
+        val now = System.currentTimeMillis()
+        val datasets = reportDatasets()
+        ReportSchedulePolicy.due(now, zone, state.lastSent()).forEach { due ->
+            if (due.action == ReportAction.SEND) {
+                val title = when (due.period) {
+                    ReportPeriod.DAY -> "التقرير اليومي"
+                    ReportPeriod.WEEK -> "التقرير الأسبوعي"
+                    ReportPeriod.MONTH -> "التقرير الشهري"
+                }
+                val previous = ReportPeriods.before(due.period, due.range, zone)
+                val sink = onAdminAlert ?: return@forEach // keep it pending until Telegram is connected
+                sink(ReportsEngine.summaryText(title, datasets, due.range, previous, zone))
+            }
+            state.mark(due.period, due.range.startMs)
+        }
+    }.onFailure { AppLog.w("automatic report failed", it) }
+
+    fun sendReportNow(period: ReportPeriod): Boolean {
+        val sink = onAdminAlert ?: return false
+        val zone = java.time.ZoneId.systemDefault()
+        val range = ReportPeriods.current(period, System.currentTimeMillis(), zone)
+        val previous = ReportPeriods.before(period, range, zone)
+        sink(ReportsEngine.summaryText("تقرير ${period.label}", reportDatasets(), range, previous, zone))
+        return true
+    }
     fun contactConsentAuditReport(): String = runCatching { customers.contactConsentAuditReport() }
         .getOrElse { "تعذر تحميل سجل الموافقات: ${it.javaClass.simpleName}" }
     fun listCallSchedules(callback: (String) -> Unit) = worker.execute { callback(runCatching { customers.listSchedules().joinToString("\n") { "${it.id} | ${it.phone} | ${ScheduleCommandParser.displayTime(it.runAt)} | ${it.status} | التكرار: ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)} | ${ScheduleCommandParser.compactScheduleText(it.note)}" } }.getOrElse { "خطأ قراءة الجدولة: ${it.message ?: it.javaClass.simpleName}" }.ifBlank { "لا توجد مواعيد" }) }

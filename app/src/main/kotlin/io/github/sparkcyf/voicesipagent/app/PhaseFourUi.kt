@@ -133,8 +133,9 @@ private fun ReportsPage(rt: GatewayRuntime) {
         )
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ReportsCenterSection(rt)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("التقارير", style = MaterialTheme.typography.headlineSmall)
+            Text("تقارير النظام", style = MaterialTheme.typography.headlineSmall)
             OutlinedButton(onClick = { refresh++ }) { Text("تحديث") }
         }
         reports.forEach { (title, body) ->
