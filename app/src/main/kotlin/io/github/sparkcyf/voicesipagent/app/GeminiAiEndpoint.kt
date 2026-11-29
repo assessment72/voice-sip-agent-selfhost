@@ -171,6 +171,8 @@ internal class GeminiAiEndpoint(
     private val model: () -> String,
     private val speechRate: () -> Float = { 1.0f },
     private val salesContext: () -> String = { "لا توجد إعدادات تجارية محمّلة." },
+    /** Resolves a caller number to a known customer context for incoming calls; null when unknown. */
+    private val callerLookup: (String) -> CallContext? = { null },
     private val report: (AiCallReport) -> Unit,
 ) : CallEndpoint {
     override val name = "gemini"
@@ -191,6 +193,8 @@ internal class GeminiAiEndpoint(
     data class CallContext(
         val name: String = "", val role: String = "", val company: String = "",
         val salesInfo: String = "", val instructions: String = "", val memories: String = "",
+        val direction: ConversationDirection = ConversationDirection.OUTGOING,
+        val knownCustomer: Boolean = false,
     )
 
     fun setContext(value: CallContext) { context = value }
@@ -202,14 +206,26 @@ internal class GeminiAiEndpoint(
     override fun removeStatusListener(listener: EndpointStatusListener) { statuses -= listener }
 
     override fun dial(target: String, caller: Party): CallLeg {
-        val leg = createAiLeg("ai-${System.nanoTime()}", target, caller)
+        val incoming = caller.number?.let { number -> runCatching { callerLookup(number) }.getOrNull() }
+        val leg = createAiLeg("ai-${System.nanoTime()}", target, caller, ConversationDirection.INCOMING, incoming)
         leg.start()
         return leg
     }
-    @Synchronized private fun createAiLeg(callId: String, target: String, caller: Party): AiLeg {
+    @Synchronized private fun createAiLeg(
+        callId: String, target: String, caller: Party,
+        direction: ConversationDirection = ConversationDirection.OUTGOING,
+        resolved: CallContext? = null,
+    ): AiLeg {
         check(active == null || active?.state == LegState.ENDED) { "Gemini call already active" }
+        // Outgoing calls use the context prepared by the caller of startOutbound; incoming calls
+        // use the customer resolved from the caller number, or an empty (unknown) context.
+        val base = if (direction == ConversationDirection.INCOMING) (resolved ?: CallContext()) else context
+        val scenario = base.copy(
+            salesInfo = salesContext(), direction = direction,
+            knownCustomer = base.knownCustomer || (direction == ConversationDirection.INCOMING && resolved != null),
+        )
         return AiLeg(
-            callId, caller, target, context.copy(salesInfo = salesContext()),
+            callId, caller, target, scenario,
             apiKey, model, speechRate, report, { if (active?.id == callId) active = null },
             { onHandoffRequested?.invoke() == true },
             { onHangupRequested?.invoke() },
@@ -464,6 +480,8 @@ internal class GeminiAiEndpoint(
         - إذا ذكر العميل معلومة مهمة، أظهر أنك التقطتها بتأكيد صوتي قصير ثم تابع بسؤال مناسب.
         - إذا ذكر رقماً أو كمية، أعدها ببطء مرة واحدة للتأكد من الفهم، دون تكرار مزعج.
 
+${CallScenarioPolicy.promptSection(context.direction, context.knownCustomer)}
+
 هدف المكالمة: التأهل الأولي لفرصة توريد ديزل، فهم نشاط العميل واحتياجه، ثم عرض تسجيل طلب متابعة أو إعداد طلب عرض سعر للمراجعة من الإدارة.
 
 سير الحوار:
@@ -702,7 +720,7 @@ ${context.salesInfo}
             }
             @Synchronized override fun writeFrame(frame: ShortArray) {
                 if (openingTurnStarted.compareAndSet(false, true)) {
-                    val queued = client?.sendClientText("ابدأ بتحية قصيرة وطبيعية بعربية مهنية محايدة، ثم طابق لغة ولهجة العميل من أول كلام مفهوم له دون فرض لهجة يمنية مسبقاً. عرّف بنفسك كمساعد مبيعات آلي لفريق المبيعات، ولا تقل إنك موظف بشري. إذا كان الاسم المعروف متاحاً فاستخدمه مرة واحدة باحترام، ولا تستخدم اسماً افتراضياً. $openingCustomerContext اسأل بلطف إن كان الوقت مناسباً لدقيقة واحدة. إذا قال الشخص إنه مشغول فلا تبدأ الأسئلة؛ اعرض وقتاً مناسباً للمتابعة أو أنهِ المكالمة باحترام، ثم توقف واستمع.") == true
+                    val queued = client?.sendClientText(CallScenarioPolicy.openingTurn(context.direction, context.knownCustomer, openingCustomerContext))== true
                     AppLog.i("Gemini Live call opening turn started=$queued")
                 }
                 val now = SystemClock.elapsedRealtime()

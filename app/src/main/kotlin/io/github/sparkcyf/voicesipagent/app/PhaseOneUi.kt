@@ -21,7 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, CONSENT, SETTINGS }
+internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, CONSENT, OUTREACH, SETTINGS }
 
 private fun navLabel(ru: String, en: String, ar: String) = when (currentUiLang) { UiLang.RU -> ru; UiLang.EN -> en; UiLang.AR -> ar }
 
@@ -104,6 +104,7 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
         PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES -> PhaseThreeContent(rt, page)
         PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS -> PhaseFourContent(rt, page)
         PhaseOnePage.CONSENT -> ConsentCenterPage(rt)
+        PhaseOnePage.OUTREACH -> OutreachPage(rt)
         PhaseOnePage.SETTINGS -> Unit
     }
 }
@@ -312,6 +313,7 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
     var calls by remember(id) { mutableStateOf(emptyList<CallHistoryEntry>()) }
     var messages by remember(id) { mutableStateOf(emptyList<CustomerMessageEntry>()) }
     var edit by remember { mutableStateOf(false) }
+    var showOutreach by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var loading by remember(id) { mutableStateOf(true) }
     var loadError by remember(id) { mutableStateOf("") }
@@ -353,7 +355,10 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
         else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(c.name, style = MaterialTheme.typography.headlineSmall)
-                OutlinedButton(onClick = { edit = true }) { Text("تعديل") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { showOutreach = true }) { Text("متابعة تلقائية") }
+                    OutlinedButton(onClick = { edit = true }) { Text("تعديل") }
+                }
             }
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Info("الهاتف", c.phone); Info("الشركة", c.company); Info("الوظيفة", c.role)
@@ -361,6 +366,7 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
                 Info("احتياج الوقود", c.fuelNeed); Info("الاستهلاك اليومي", c.dailyConsumption)
                 Info("الاستهلاك الشهري", c.monthlyConsumption); Info("موعد التوريد المتوقع", c.expectedSupplyAt)
                 Info("مصدر بيانات الملف", c.profileSource); Info("آخر تحديث", java.text.DateFormat.getDateTimeInstance().format(java.util.Date(c.updatedAt)))
+                Info("واتساب", if (c.phoneHasWhatsApp) "الرقم مرتبط بواتساب" else "غير مرتبط بواتساب")
                 Info("البريد الشخصي", c.personalEmail); Info("البريد المهني", c.workEmail)
                 Info("موافقات التواصل", "SMS: ${if (c.smsContactConsent) "موافق" else "غير موافق"} | البريد: ${if (c.emailContactConsent) "موافق" else "غير موافق"} | WhatsApp: ${if (c.whatsappContactConsent) "موافق" else "غير موافق"}")
                 Info("المجموعات", c.groups.joinToString("، ")); Info("الملاحظات", c.notes)
@@ -374,6 +380,7 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
                 Text(m.body); Text(m.timeLabel, style = MaterialTheme.typography.bodySmall)
             } } }
             if (notice.isNotBlank()) Text(notice)
+            if (showOutreach) OutreachStartDialog(rt, c, { showOutreach = false }) { notice = it }
             if (edit) CustomerForm(c, { edit = false }) { updated ->
                 rt.saveCustomer(updated.copy(id = c.id, createdAt = c.createdAt)) { result ->
                     scope.launch {
@@ -403,6 +410,7 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
     var role by remember(initial) { mutableStateOf(initial?.role.orEmpty()) }
     var personalEmail by remember(initial) { mutableStateOf(initial?.personalEmail.orEmpty()) }
     var email by remember(initial) { mutableStateOf(initial?.workEmail.orEmpty()) }
+    var hasWhatsApp by remember(initial) { mutableStateOf(initial?.phoneHasWhatsApp ?: false) }
     var smsConsent by remember(initial) { mutableStateOf(initial?.smsContactConsent ?: false) }
     var emailConsent by remember(initial) { mutableStateOf(initial?.emailContactConsent ?: false) }
     var whatsappConsent by remember(initial) { mutableStateOf(initial?.whatsappContactConsent ?: false) }
@@ -431,6 +439,7 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
             OutlinedTextField(expectedSupplyAt, { expectedSupplyAt = it }, label = { Text("موعد التوريد المتوقع") })
             OutlinedTextField(personalEmail, { personalEmail = it }, label = { Text("البريد الشخصي") })
             OutlinedTextField(email, { email = it }, label = { Text("البريد المهني") })
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = hasWhatsApp, onCheckedChange = { hasWhatsApp = it }); Text("الرقم مرتبط بواتساب") }
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = smsConsent, onCheckedChange = { smsConsent = it }); Text("موافقة صريحة على رسائل SMS التسويقية") }
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = emailConsent, onCheckedChange = { emailConsent = it }); Text("موافقة على البريد التسويقي") }
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = whatsappConsent, onCheckedChange = { whatsappConsent = it }); Text("موافقة على رسائل WhatsApp التسويقية") }
@@ -451,7 +460,7 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
             else if (grantingConsent && consentEvidence.isBlank()) error = "أرفق دليلاً قبل منح الموافقة"
             else save(VoicxCustomer(id = initial?.id, name = name.trim(), phone = phone.trim(), company = company.trim(),
                 role = role.trim(), personalEmail = personalEmail.trim(), workEmail = email.trim(),
-                phoneHasWhatsApp = initial?.phoneHasWhatsApp ?: false,
+                phoneHasWhatsApp = hasWhatsApp,
                 emailContactConsent = emailConsent,
                 whatsappContactConsent = whatsappConsent,
                 smsContactConsent = smsConsent, consentSource = consentSource.trim(),

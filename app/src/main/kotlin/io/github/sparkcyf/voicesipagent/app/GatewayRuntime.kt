@@ -139,6 +139,20 @@ class GatewayRuntime private constructor(context: Context) {
         model = { settings.geminiModel },
         speechRate = { settings.geminiSpeechRate },
         salesContext = { salesAdminStore.assistantContext() },
+        callerLookup = { number ->
+            val clean = runCatching { PhoneNumberNormalizer.normalizeYemen(number) }.getOrNull()
+            val customer = clean?.let { runCatching { customers.findByPhone(it) }.getOrNull() }
+            if (clean == null || customer == null) null else GeminiAiEndpoint.CallContext(
+                name = customer.name, role = customer.role, company = customer.company,
+                instructions = buildString {
+                    customer.instructions.takeIf(String::isNotBlank)?.let { appendLine("تعليمات العميل: $it") }
+                    customer.notes.takeIf(String::isNotBlank)?.let { appendLine("ملاحظات العميل: $it") }
+                }.take(7000),
+                memories = (runCatching { customers.memoriesFor(clean) }.getOrDefault("") + "\n" +
+                    runCatching { customers.salesContextForCall(clean) }.getOrDefault("")).take(10000),
+                direction = ConversationDirection.INCOMING, knownCustomer = true,
+            )
+        },
         report = { report ->
             // Snapshot and detach this report from mutable current-call state before persistence.
             val (reportScheduleId, reportCampaignCustomerId) = synchronized(scheduledCallLock) {
@@ -1033,6 +1047,20 @@ class GatewayRuntime private constructor(context: Context) {
         callback(report)
     }
 
+    /** Structured sequence rows for the outreach screen; no email bodies or recipients are exposed. */
+    internal fun loadOutreachRows(callback: (List<OutreachRow>) -> Unit) = outreachWorker.execute {
+        callback(runCatching {
+            customerOutreach.listSequences().take(100).map { sequence ->
+                OutreachRow(
+                    id = sequence.id,
+                    customerName = customers.findById(sequence.customerId)?.name.orEmpty().ifBlank { "عميل" },
+                    stage = sequence.stage, status = sequence.status, runAt = sequence.runAt,
+                    needsReviewReason = sequence.lastError.takeIf { sequence.status == "needs_review" }.orEmpty(),
+                )
+            }
+        }.getOrDefault(emptyList()))
+    }
+
     fun loadCallInstructionTemplates(callback: (Map<String, String>) -> Unit) = worker.execute {
         callback(mapOf(
             "first" to customers.callInstructionTemplate("first"),
@@ -1094,6 +1122,7 @@ class GatewayRuntime private constructor(context: Context) {
                     customer?.notes?.takeIf(String::isNotBlank)?.let { appendLine("ملاحظات العميل: $it") }
                 }.take(7000),
                 memories = (runCatching { customers.memoriesFor(clean) }.getOrDefault("") + "\n" + priorContext).take(10000),
+                knownCustomer = customer != null,
             ))
             gemini.startOutbound(cellular, clean, Party(clean, name.trim().ifBlank { null }))
         } catch (e: Exception) { AppLog.w("outbound AI call rejected before dialing: ${e.message}") }
@@ -1159,6 +1188,7 @@ class GatewayRuntime private constructor(context: Context) {
                         }
                     }.trim().take(9000),
                     memories = (customers.memoriesFor(normalizedPhone) + "\n" + customers.salesContextForCall(normalizedPhone)).take(12000),
+                    knownCustomer = customer != null,
                 ))
                 synchronized(scheduledCallLock) {
                     scheduledCallId = schedule.id
