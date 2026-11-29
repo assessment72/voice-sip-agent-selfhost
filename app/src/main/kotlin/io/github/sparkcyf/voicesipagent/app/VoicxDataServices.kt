@@ -82,9 +82,14 @@ internal object CustomerSuppressionPolicy {
 }
 
 internal object CustomerSmsConsentPolicy {
-    /** SMS is treated as marketing outreach here: unknown customers and missing consent fail closed. */
-    fun canSend(customer: VoicxCustomer?, optedOut: Boolean, campaignBlocked: Boolean): Boolean =
-        customer != null && customer.smsContactConsent && !optedOut && !campaignBlocked
+    /** SMS is treated as marketing outreach: require an explicit customer flag AND a recorded grant event. */
+    fun canSend(customer: VoicxCustomer?, hasRecordedConsent: Boolean, optedOut: Boolean, campaignBlocked: Boolean): Boolean =
+        customer != null && customer.smsContactConsent && hasRecordedConsent && !optedOut && !campaignBlocked
+}
+
+internal object ConsentAuditPolicy {
+    fun validChange(granting: Boolean, source: String, evidence: String): Boolean =
+        source.isNotBlank() && (!granting || evidence.isNotBlank())
 }
 
 internal object CustomerContactPolicy {
@@ -507,9 +512,9 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             Triple("email", existing?.emailContactConsent ?: false, contact.emailContactConsent),
             Triple("whatsapp", existing?.whatsappContactConsent ?: false, contact.whatsappContactConsent),
         ).filter { it.second != it.third }
-        if (consentChanges.any { it.third }) {
-            require(c.consentSource.isNotBlank() && c.consentEvidence.isNotBlank()) {
-                "لا يمكن تسجيل موافقة تسويقية دون تحديد مصدرها ودليلها"
+        if (consentChanges.isNotEmpty()) {
+            require(ConsentAuditPolicy.validChange(consentChanges.any { it.third }, c.consentSource, c.consentEvidence)) {
+                "سجل مصدر التغيير لكل موافقة، وأرفق دليلاً عند منح موافقة جديدة"
             }
         }
         save("customers", id, mapOf(
@@ -561,6 +566,12 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         query("contact_consent_audit").sortedWith(
             compareByDescending<LocalDocument> { it.long("createdAt") }.thenByDescending { it.id }
         ).take(limit.coerceIn(1, 500))
+
+    fun contactConsentAuditReport(limit: Int = 50): String =
+        listContactConsentAudit(limit).joinToString("\n") { event ->
+            val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(event.long("createdAt")))
+            "$time | ${event.text("phone")} | ${event.text("channel")} | ${if (event.boolean("granted")) "موافقة" else "إلغاء"} | ${event.text("actor")} | ${event.text("source")} | ${event.text("evidence")}"
+        }.ifBlank { "لا توجد تغييرات موثقة على الموافقات." }
 
     fun findById(id: String): VoicxCustomer? {
         if (id.isBlank()) return null
