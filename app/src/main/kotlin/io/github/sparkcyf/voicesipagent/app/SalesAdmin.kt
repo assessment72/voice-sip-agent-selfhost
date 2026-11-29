@@ -52,16 +52,20 @@ internal class SalesAdminStore(context: Context) {
         entries.forEach { array.put(JSONObject().put("region", it.region).put("confirmed", it.confirmed)) }
         val old = coverage().joinToString { "${it.region}:${if (it.confirmed) "مؤكدة" else "تحتاج تحقق"}" }
         val new = entries.joinToString { "${it.region}:${if (it.confirmed) "مؤكدة" else "تحتاج تحقق"}" }
-        prefs.edit().putString(KEY_COVERAGE, array.toString()).commit()
-        addAudit("تحديث نطاق التغطية؛ قبل=[$old]؛ بعد=[$new]؛ المدير=$actor")
+        commitWithAudit(
+            prefs.edit().putString(KEY_COVERAGE, array.toString()),
+            "تحديث نطاق التغطية؛ قبل=[$old]؛ بعد=[$new]؛ المدير=$actor",
+        )
     }
 
     @Synchronized fun savePrice(price: DieselPrice, actor: Long) {
         val current = prices().filterNot { it.region.equals(price.region, ignoreCase = true) }
         val array = JSONArray()
         (current + price).forEach { array.put(priceJson(it)) }
-        prefs.edit().putString(KEY_PRICES, array.toString()).commit()
-        addAudit("اعتماد سعر ${price.region}: ${price.amount} ${price.currency}/${price.unit} صالح ${price.validFrom}..${price.validUntil}؛ المدير=$actor")
+        commitWithAudit(
+            prefs.edit().putString(KEY_PRICES, array.toString()),
+            "اعتماد سعر ${price.region}: ${price.amount} ${price.currency}/${price.unit} صالح ${price.validFrom}..${price.validUntil}؛ المدير=$actor",
+        )
     }
 
     fun assistantContext(): String {
@@ -80,12 +84,14 @@ internal class SalesAdminStore(context: Context) {
         return "تاريخ التحقق UTC: $today. نطاق التغطية المسجل: $regions. الأسعار الافتراضية المعتمدة والسارية فقط: $priceText. الأسعار والتغطية بيانات أولية وليست عرضاً نهائياً؛ لا تؤكد التوفر الفعلي أو النقل أو السعر النهائي دون اعتماد الإدارة."
     }
 
-    private fun addAudit(line: String) {
+    /** Persist the commercial change and its audit entry in one SharedPreferences commit. */
+    private fun commitWithAudit(editor: android.content.SharedPreferences.Editor, line: String) {
         val old = runCatching { JSONArray(prefs.getString(KEY_AUDIT, "[]")) }.getOrDefault(JSONArray())
-        val next = JSONArray()
-        next.put("${Instant.now()} | $line")
+        val next = JSONArray().put("${Instant.now()} | $line")
         for (i in 0 until minOf(old.length(), MAX_AUDIT - 1)) next.put(old.optString(i))
-        prefs.edit().putString(KEY_AUDIT, next.toString()).commit()
+        check(editor.putString(KEY_AUDIT, next.toString()).commit()) {
+            "تعذر حفظ التغيير وسجل التدقيق محلياً؛ لم يتم تأكيد الاعتماد"
+        }
     }
 
     private fun priceJson(price: DieselPrice) = JSONObject()
