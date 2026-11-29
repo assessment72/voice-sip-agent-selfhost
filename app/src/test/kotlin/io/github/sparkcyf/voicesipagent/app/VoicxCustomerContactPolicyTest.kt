@@ -21,6 +21,7 @@ class VoicxCustomerContactPolicyTest {
         assertFalse(customer.phoneHasWhatsApp)
         assertFalse(customer.emailContactConsent)
         assertFalse(customer.whatsappContactConsent)
+        assertFalse(customer.smsContactConsent)
     }
 
     @Test fun legacyCustomerDocumentsDecodeMissingConsentAsFalse() {
@@ -35,16 +36,16 @@ class VoicxCustomerContactPolicyTest {
         val existing = VoicxCustomer(
             phone = "+967730501035", name = "Existing", personalEmail = "personal@example.com",
             workEmail = "work@example.com", phoneHasWhatsApp = true, emailContactConsent = true,
-            whatsappContactConsent = true,
+            whatsappContactConsent = true, smsContactConsent = true,
         )
         val legacyInput = VoicxCustomer(phone = "+967730501035", name = "Updated")
 
         assertEquals(
-            CustomerContactPolicy.Values("personal@example.com", "work@example.com", true, true, true),
+            CustomerContactPolicy.Values("personal@example.com", "work@example.com", true, true, true, true),
             CustomerContactPolicy.valuesFor(legacyInput, existing),
         )
         assertEquals(
-            CustomerContactPolicy.Values("", "", false, false, false),
+            CustomerContactPolicy.Values("", "", false, false, false, false),
             CustomerContactPolicy.valuesFor(legacyInput.copy(contactFieldsProvided = true), existing),
         )
     }
