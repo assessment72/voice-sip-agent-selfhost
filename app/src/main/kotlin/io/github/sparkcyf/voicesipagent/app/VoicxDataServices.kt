@@ -729,7 +729,14 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             val normalizedReply = body.trim().lowercase().replace(Regex("\\s+"), " ")
             val optedOut = normalizedReply in setOf("stop", "unsubscribe", "cancel", "إلغاء", "الغاء", "وقف", "لا ترسل", "لا ترسل لي", "أوقف الرسائل", "اوقف الرسائل")
             if (optedOut) {
-                suppressPhone(phone)
+                suppressChannel(phone, "sms")
+                save("customers", customer.id.orEmpty(), mapOf("smsContactConsent" to false, "updatedAt" to System.currentTimeMillis()))
+                save("contact_consent_audit", UUID.randomUUID().toString(), mapOf(
+                    "customerId" to customer.id.orEmpty(), "phone" to phone, "channel" to "sms",
+                    "granted" to false, "previousGranted" to customer.smsContactConsent,
+                    "actor" to "customer", "source" to "incoming_sms_stop_keyword",
+                    "evidence" to body.take(500), "createdAt" to System.currentTimeMillis(),
+                ))
                 query("sms_schedules") { it.text("phone") == phone && it.text("status") in listOf("queued", "pending", "running") }
                     .forEach { save("sms_schedules", it.id, mapOf("status" to "cancelled", "error" to "customer opted out via inbound SMS")) }
                 query("customer_sms_sequences") { it.text("phone") == phone && it.text("status") != "completed" }
@@ -773,7 +780,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     /** Creates a three-step customer-specific SMS sequence. Only the first stage is queued. */
     fun createCustomerSmsSequence(customerId: String, firstAt: Long, first: String, second: String, third: String): String = db.transaction {
         val customer = findById(customerId) ?: error("العميل غير موجود")
-        require(!isPhoneOptedOut(customer.phone)) { "العميل ألغى الاشتراك في الرسائل" }
+        require(!isChannelOptedOut(customer.phone, "sms") && customer.smsContactConsent && hasCurrentConsent(customer.id.orEmpty(), "sms")) { "لا توجد موافقة SMS موثقة أو أن العميل ألغى الاشتراك" }
         require(firstAt > System.currentTimeMillis()) { "موعد الرسالة الأولى يجب أن يكون في المستقبل" }
         require(listOf(first, second, third).all { it.isNotBlank() && it.length <= CustomerSmsSequencePolicy.MAX_MESSAGE_LENGTH }) {
             "كل رسالة يجب أن تكون بين حرف واحد و${CustomerSmsSequencePolicy.MAX_MESSAGE_LENGTH} حرفاً"
@@ -798,7 +805,9 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     fun activateCustomerSmsSequence(id: String): Boolean = db.transaction {
         val sequence = read("customer_sms_sequences", id) ?: return@transaction false
         if (sequence.text("status") != "draft") return@transaction false
-        if (isPhoneOptedOut(sequence.text("phone"))) return@transaction false
+        if (isChannelOptedOut(sequence.text("phone"), "sms")) return@transaction false
+        val customer = findById(sequence.text("customerId")) ?: return@transaction false
+        if (!customer.smsContactConsent || !hasCurrentConsent(customer.id.orEmpty(), "sms")) return@transaction false
         saveSmsScheduleInTransaction(SmsSchedule(
             customerId = sequence.text("customerId"), phone = sequence.text("phone"),
             runAt = sequence.long("firstAt"), message = sequence.text("firstMessage"),
@@ -1197,6 +1206,22 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     fun isPhoneOptedOut(phone: String): Boolean {
         val normalized = runCatching { PhoneNumberNormalizer.normalizeYemen(phone) }.getOrNull() ?: return false
         return read("contact_suppressions", normalized)?.text("reason") == "opted_out"
+    }
+
+    fun isChannelOptedOut(phone: String, channel: String): Boolean {
+        if (channel !in setOf("sms", "email", "whatsapp")) return true
+        val normalized = runCatching { PhoneNumberNormalizer.normalizeYemen(phone) }.getOrNull() ?: return true
+        return isPhoneOptedOut(normalized) ||
+            read("contact_channel_suppressions", "$normalized:$channel")?.text("reason") == "opted_out"
+    }
+
+    private fun suppressChannel(phone: String, channel: String) {
+        val normalized = PhoneNumberNormalizer.normalizeYemen(phone)
+        require(channel in setOf("sms", "email", "whatsapp"))
+        save("contact_channel_suppressions", "$normalized:$channel", mapOf(
+            "phone" to normalized, "channel" to channel, "reason" to "opted_out",
+            "updatedAt" to System.currentTimeMillis(),
+        ))
     }
 
     private fun suppressPhone(phone: String, reason: String = "opted_out") {
