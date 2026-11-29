@@ -81,6 +81,12 @@ internal object CustomerSuppressionPolicy {
         globallyOptedOut || memberStatus in listOf("admin", "opted_out", "paused")
 }
 
+internal object CustomerSmsConsentPolicy {
+    /** SMS is treated as marketing outreach here: unknown customers and missing consent fail closed. */
+    fun canSend(customer: VoicxCustomer?, optedOut: Boolean, campaignBlocked: Boolean): Boolean =
+        customer != null && customer.smsContactConsent && !optedOut && !campaignBlocked
+}
+
 internal object CustomerContactPolicy {
     private val basicEmailPattern = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
