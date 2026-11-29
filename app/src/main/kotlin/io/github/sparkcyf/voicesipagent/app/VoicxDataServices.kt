@@ -551,6 +551,14 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "profileSource" to c.profileSource.trim().take(120).ifBlank { "manual" },
         ))
         consentChanges.forEach { (channel, previous, granted) ->
+            if (granted) {
+                // A new evidenced grant clears only this channel's prior STOP suppression.
+                // A global do-not-contact record remains effective.
+                save("contact_channel_suppressions", ContactChannelSuppressionPolicy.key(phone, channel), mapOf(
+                    "phone" to phone, "channel" to channel, "reason" to "consent_restored",
+                    "updatedAt" to System.currentTimeMillis(),
+                ))
+            }
             save("contact_consent_audit", UUID.randomUUID().toString(), mapOf(
                 "customerId" to id, "phone" to phone, "channel" to channel,
                 "granted" to granted, "previousGranted" to previous,
