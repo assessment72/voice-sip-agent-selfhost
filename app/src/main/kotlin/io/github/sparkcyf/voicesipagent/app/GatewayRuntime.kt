@@ -1109,7 +1109,9 @@ class GatewayRuntime private constructor(context: Context) {
                 AppLog.w("could not claim scheduled call", it)
                 return
             } ?: return
-            if (customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
+            val scheduledCustomer = runCatching { customers.findById(schedule.customerId) }.getOrNull()
+            if (scheduledCustomer == null || !scheduledCustomer.smsContactConsent ||
+                customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
                 customers.isPhoneOptedOut(schedule.phone)) {
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
                 return@repeat
@@ -1188,7 +1190,7 @@ class GatewayRuntime private constructor(context: Context) {
             } ?: return
             if (customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
                 customers.isPhoneOptedOut(schedule.phone)) {
-                customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
+                customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "customer missing, SMS consent absent, opted out, or campaign customer blocked")
                 return@repeat
             }
             if (settings.smsApiKey.isBlank()) {
@@ -1650,7 +1652,9 @@ class GatewayRuntime private constructor(context: Context) {
     fun listSmsSchedules(callback: (String) -> Unit) = worker.execute { callback(runCatching { customers.listSmsSchedules().joinToString("\n") { "${it.id} | ${it.phone} | ${ScheduleCommandParser.displayTime(it.runAt)} | ${it.status} | التكرار: ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)} | ${ScheduleCommandParser.compactScheduleText(it.note)} | ${ScheduleCommandParser.compactScheduleText(it.message, 80)}" } }.getOrElse { "خطأ قراءة جدولة SMS: ${it.message ?: it.javaClass.simpleName}" }.ifBlank { "لا توجد رسائل مجدولة" }) }
     fun sendSms(phone: String, message: String, callback: (String) -> Unit) = worker.execute {
         callback(runCatching { PhoneNumberNormalizer.normalizeYemen(phone) }.fold({ normalized ->
+            val customer = runCatching { customers.findByPhone(normalized) }.getOrNull()
             if (customers.isPhoneOptedOut(normalized)) "مرفوض: العميل ألغى الاشتراك وطلب عدم التواصل."
+            else if (customer == null || !customer.smsContactConsent) "مرفوض: لا توجد موافقة صريحة محفوظة على رسائل SMS التسويقية."
             else SmsApiClient(settings.smsApiKey).send(normalized, message).fold({
                 customers.recordOutgoingSms(normalized, message)
                 it
