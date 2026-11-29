@@ -69,7 +69,7 @@ private fun TelegramControlPage(rt: GatewayRuntime) {
         OutlinedTextField(
             value = token,
             onValueChange = { token = it },
-            label = { Text("رمز البوت (اتركه فارغاً للإبقاء على الإعداد الحالي)") },
+            label = { Text("رمز البوت (مطلوب للحفظ والاختبار)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -86,8 +86,8 @@ private fun TelegramControlPage(rt: GatewayRuntime) {
                 status = "تم إرسال إعدادات Telegram للحفظ. تحقق من الحالة بعد اكتمال العملية."
                 token = ""
             },
-            enabled = allowedUserId.toLongOrNull()?.let { it > 0L } == true &&
-                (token.isBlank() || (token.length >= 30 && Regex("^[0-9]+:[A-Za-z0-9_-]+$").matches(token))),
+            enabled = token.length >= 30 && Regex("^[0-9]+:[A-Za-z0-9_-]+$").matches(token) &&
+                allowedUserId.toLongOrNull()?.let { it > 0L } == true,
         ) { Text("حفظ إعدادات Telegram") }
         OutlinedButton(
             onClick = {
