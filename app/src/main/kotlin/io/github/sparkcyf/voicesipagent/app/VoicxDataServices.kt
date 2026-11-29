@@ -593,6 +593,8 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             compareByDescending<LocalDocument> { it.long("createdAt") }.thenByDescending { it.id }
         ).take(limit.coerceIn(1, 500))
 
+    internal fun allCustomers(): List<VoicxCustomer> = query("customers").mapNotNull(::from)
+
     /** Report datasets built from stored records only; empty collections produce empty datasets. */
     internal fun reportDatasets(): List<ReportDataset> {
         val names = query("campaigns").associate { it.id to it.text("name") }

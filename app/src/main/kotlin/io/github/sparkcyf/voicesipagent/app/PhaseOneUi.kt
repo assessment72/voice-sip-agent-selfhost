@@ -21,12 +21,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, CONSENT, OUTREACH, SETTINGS }
+internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, DUPLICATES, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, CONSENT, OUTREACH, SETTINGS }
 
 private fun navLabel(ru: String, en: String, ar: String) = when (currentUiLang) { UiLang.RU -> ru; UiLang.EN -> en; UiLang.AR -> ar }
 
 internal val PHASE_ONE_NAVIGATION_GROUPS = listOf(
-    listOf(PhaseOnePage.HOME, PhaseOnePage.CUSTOMERS, PhaseOnePage.CALLS, PhaseOnePage.SETTINGS),
+    listOf(PhaseOnePage.HOME, PhaseOnePage.CUSTOMERS, PhaseOnePage.DUPLICATES, PhaseOnePage.CALLS, PhaseOnePage.SETTINGS),
     listOf(PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES, PhaseOnePage.OUTREACH),
     listOf(PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES),
     listOf(PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS, PhaseOnePage.CONSENT),
@@ -42,6 +42,7 @@ private fun navGroupLabel(index: Int) = when (index) {
 private fun navPageLabel(page: PhaseOnePage): String = when (page) {
     PhaseOnePage.HOME -> navLabel("Главная", "Home", "الرئيسية")
     PhaseOnePage.CUSTOMERS -> navLabel("Клиенты", "Customers", "العملاء")
+    PhaseOnePage.DUPLICATES -> navLabel("Дубликаты", "Duplicates", "العملاء المكررون")
     PhaseOnePage.CALLS -> navLabel("Звонки", "Calls", "المكالمات")
     PhaseOnePage.SETTINGS -> navLabel("Настройки", "Settings", "الإعدادات")
     PhaseOnePage.GEMINI -> "Gemini"
@@ -100,6 +101,7 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
         PhaseOnePage.HOME -> DashboardPage(rt, onOpenCustomer, onNavigate)
         PhaseOnePage.CUSTOMERS -> CustomersPage(rt, onOpenCustomer)
         PhaseOnePage.DETAIL -> CustomerDetailPage(rt, customerId, onBack)
+        PhaseOnePage.DUPLICATES -> DuplicateCustomersPage(rt, onOpenCustomer)
         PhaseOnePage.CALLS -> CallsPage(rt, onOpenCustomer)
         PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES -> PhaseTwoContent(rt, page)
         PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES -> PhaseThreeContent(rt, page)

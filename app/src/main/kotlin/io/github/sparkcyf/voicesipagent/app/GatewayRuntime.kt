@@ -1674,6 +1674,7 @@ class GatewayRuntime private constructor(context: Context) {
     }.getOrElse { "تعذر قراءة مهام المصالحة: ${it.javaClass.simpleName}" }
     fun salesAdminLeadsReport(): String = runCatching { customers.salesAdminLeadsReport() }.getOrElse { "تعذر تحميل طلبات الإدارة: ${it.javaClass.simpleName}" }
     internal fun consentCenterSnapshot(): ConsentCenterSnapshot = customers.consentCenterSnapshot()
+    internal fun allCustomers(): List<VoicxCustomer> = customers.allCustomers()
     internal fun reportDatasets(): List<ReportDataset> = customers.reportDatasets()
     internal fun reportCampaigns(): List<Pair<String, String>> = customers.reportCampaigns()
     internal val reportScheduleState by lazy { ReportScheduleState(app) }
