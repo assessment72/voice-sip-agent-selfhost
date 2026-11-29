@@ -136,6 +136,10 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                 customerId = selectedCustomerId,
                 onOpenCustomer = { id -> selectedCustomerId = id; phasePage = PhaseOnePage.DETAIL },
                 onBack = { selectedCustomerId = null; phasePage = PhaseOnePage.CUSTOMERS },
+                onNavigate = { destination ->
+                    if (destination != PhaseOnePage.DETAIL) selectedCustomerId = null
+                    phasePage = destination
+                },
             )
         } else {
         Section(t("Перехват", "Takeover"), info = "takeover") {

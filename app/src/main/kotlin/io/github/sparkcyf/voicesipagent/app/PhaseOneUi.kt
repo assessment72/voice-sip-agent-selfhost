@@ -8,6 +8,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -15,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,32 +25,67 @@ internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHED
 
 private fun navLabel(ru: String, en: String, ar: String) = when (currentUiLang) { UiLang.RU -> ru; UiLang.EN -> en; UiLang.AR -> ar }
 
+internal val PHASE_ONE_NAVIGATION_GROUPS = listOf(
+    listOf(PhaseOnePage.HOME, PhaseOnePage.CUSTOMERS, PhaseOnePage.CALLS, PhaseOnePage.SETTINGS),
+    listOf(PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES),
+    listOf(PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES),
+    listOf(PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS, PhaseOnePage.CONSENT),
+)
+
+private fun navGroupLabel(index: Int) = when (index) {
+    0 -> navLabel("Работа", "Workspace", "مساحة العمل")
+    1 -> navLabel("Связь и автоматизация", "Communication", "الاتصالات والأتمتة")
+    2 -> navLabel("Продажи", "Sales", "المبيعات")
+    else -> navLabel("Управление", "Administration", "الإدارة")
+}
+
+private fun navPageLabel(page: PhaseOnePage): String = when (page) {
+    PhaseOnePage.HOME -> navLabel("Главная", "Home", "الرئيسية")
+    PhaseOnePage.CUSTOMERS -> navLabel("Клиенты", "Customers", "العملاء")
+    PhaseOnePage.CALLS -> navLabel("Звонки", "Calls", "المكالمات")
+    PhaseOnePage.SETTINGS -> navLabel("Настройки", "Settings", "الإعدادات")
+    PhaseOnePage.GEMINI -> "Gemini"
+    PhaseOnePage.SCHEDULES -> navLabel("Расписание", "Schedules", "المواعيد")
+    PhaseOnePage.FOLLOWUPS -> navLabel("Напоминания", "Follow-ups", "المتابعات")
+    PhaseOnePage.MESSAGES -> navLabel("Сообщения", "Messages", "الرسائل")
+    PhaseOnePage.CAMPAIGNS -> navLabel("Кампании", "Campaigns", "الحملات")
+    PhaseOnePage.SALES -> navLabel("Продажи", "Sales", "المبيعات")
+    PhaseOnePage.QUOTES -> navLabel("Котировки", "Quotes", "عروض الأسعار")
+    PhaseOnePage.TELEGRAM -> "Telegram"
+    PhaseOnePage.REPORTS -> navLabel("Отчёты", "Reports", "التقارير")
+    PhaseOnePage.BACKUP -> navLabel("Резервные копии", "Backup", "النسخ الاحتياطي")
+    PhaseOnePage.DIAGNOSTICS -> navLabel("Диагностика", "Diagnostics", "التشخيص")
+    PhaseOnePage.CONSENT -> navLabel("Согласия", "Consent", "الموافقات")
+    PhaseOnePage.DETAIL -> ""
+}
+
 @Composable
 internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        listOf(
-            listOf(PhaseOnePage.HOME to navLabel("Главная", "Home", "الرئيسية"), PhaseOnePage.CUSTOMERS to navLabel("Клиенты", "Customers", "العملاء"),
-                PhaseOnePage.CALLS to navLabel("Звонки", "Calls", "المكالمات"), PhaseOnePage.SETTINGS to navLabel("Настройки", "Settings", "الإعدادات")),
-            listOf(PhaseOnePage.GEMINI to "Gemini", PhaseOnePage.SCHEDULES to navLabel("Расписание", "Schedules", "المواعيد"),
-                PhaseOnePage.FOLLOWUPS to navLabel("Напоминания", "Follow-ups", "المتابعات"), PhaseOnePage.MESSAGES to navLabel("Сообщения", "Messages", "الرسائل")),
-            listOf(PhaseOnePage.CAMPAIGNS to navLabel("Кампании", "Campaigns", "الحملات"), PhaseOnePage.SALES to navLabel("Продажи", "Sales", "المبيعات"),
-                PhaseOnePage.QUOTES to navLabel("Котировки", "Quotes", "عروض الأسعار")),
-            listOf(PhaseOnePage.TELEGRAM to "Telegram", PhaseOnePage.REPORTS to navLabel("Отчёты", "Reports", "التقارير"),
-                PhaseOnePage.BACKUP to navLabel("Резервные копии", "Backup", "النسخ الاحتياطي"), PhaseOnePage.DIAGNOSTICS to navLabel("Диагностика", "Diagnostics", "التشخيص"),
-                PhaseOnePage.CONSENT to navLabel("Согласия", "Consent", "الموافقات")),
-        ).forEach { row ->
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { (p, label) ->
-                    FilterChip(
-                        selected = p == page,
-                        onClick = { onPage(p) },
-                        label = { Text(label, maxLines = 1) },
-                        shape = RoundedCornerShape(50),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PHASE_ONE_NAVIGATION_GROUPS.forEachIndexed { index, group ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    navGroupLabel(index),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    group.forEach { destination ->
+                        FilterChip(
+                            selected = destination == page,
+                            onClick = { onPage(destination) },
+                            label = { Text(navPageLabel(destination), maxLines = 1) },
+                            shape = RoundedCornerShape(50),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -57,9 +94,9 @@ internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Un
 
 @Composable
 internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId: String?,
-    onOpenCustomer: (String) -> Unit, onBack: () -> Unit) {
+    onOpenCustomer: (String) -> Unit, onBack: () -> Unit, onNavigate: (PhaseOnePage) -> Unit = {}) {
     when (page) {
-        PhaseOnePage.HOME -> DashboardPage(rt, onOpenCustomer)
+        PhaseOnePage.HOME -> DashboardPage(rt, onOpenCustomer, onNavigate)
         PhaseOnePage.CUSTOMERS -> CustomersPage(rt, onOpenCustomer)
         PhaseOnePage.DETAIL -> CustomerDetailPage(rt, customerId, onBack)
         PhaseOnePage.CALLS -> CallsPage(rt, onOpenCustomer)
@@ -72,39 +109,115 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
 }
 
 @Composable
-private fun DashboardPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
+private fun DashboardPage(
+    rt: GatewayRuntime,
+    onOpenCustomer: (String) -> Unit,
+    onNavigate: (PhaseOnePage) -> Unit,
+) {
     val health by rt.health.collectAsState()
     var count by remember { mutableStateOf(0L) }
     var recent by remember { mutableStateOf(emptyList<VoicxCustomer>()) }
     var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
+
     LaunchedEffect(rt, refresh) {
         loading = true
-        val loaded = withContext(Dispatchers.IO) {
-            rt.localDatabaseCustomerCount() to rt.localDatabaseCustomerOptions(5, 0)
+        loadError = ""
+        try {
+            val loaded = withContext(Dispatchers.IO) {
+                rt.localDatabaseCustomerCount() to rt.localDatabaseCustomerOptions(5, 0)
+            }
+            count = loaded.first
+            recent = loaded.second
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadError = "تعذر تحميل بيانات لوحة التشغيل. تحقق من قاعدة البيانات ثم أعد المحاولة."
+        } finally {
+            loading = false
         }
-        count = loaded.first
-        recent = loaded.second
-        loading = false
     }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("مركز العمليات", style = MaterialTheme.typography.headlineSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Metric("العملاء", count.toString(), Modifier.weight(1f))
-            Metric("SIP", if (health.sip.ready) "متصل" else "غير جاهز", Modifier.weight(1f))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("مركز العمليات", style = MaterialTheme.typography.headlineSmall)
+            OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("تحديث") }
         }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Metric("العملاء", if (loading && count == 0L) "…" else count.toString(), Modifier.weight(1f))
+            Metric("SIP", if (health.sip.ready) "جاهز" else "غير جاهز", Modifier.weight(1f))
+        }
+
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("حالة البوابة", style = MaterialTheme.typography.titleMedium)
-                Text(if (health.takeover) "التشغيل مفعّل" else "التشغيل متوقف")
-                Text(health.calls.summary)
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text("حالة النظام", style = MaterialTheme.typography.titleMedium)
+                DashboardStatusLine("البوابة", if (health.takeover) "مفعّلة" else "متوقفة", health.takeover)
+                DashboardStatusLine("SIP", if (health.sip.ready) "جاهز" else "غير جاهز", health.sip.ready)
+                DashboardStatusLine("الصوت", if (health.audioReady) "جاهز" else "يحتاج مراجعة", health.audioReady)
+                Text(health.calls.summary, style = MaterialTheme.typography.bodyMedium)
                 Text(health.readinessDetail, style = MaterialTheme.typography.bodySmall)
+                if (health.privilegedDetail.isNotBlank()) {
+                    Text(health.privilegedDetail, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
-        Text("أحدث العملاء", style = MaterialTheme.typography.titleMedium)
-        if (loading) CircularProgressIndicator()
-        else if (recent.isEmpty()) Text("لا توجد بيانات عملاء بعد.")
-        else recent.forEach { CustomerCard(it) { it.id?.let(onOpenCustomer) } }
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("اختصارات سريعة", style = MaterialTheme.typography.titleMedium)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(onClick = { onNavigate(PhaseOnePage.CUSTOMERS) }) { Text("العملاء") }
+                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.CALLS) }) { Text("المكالمات") }
+                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.GEMINI) }) { Text("Gemini") }
+                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.SCHEDULES) }) { Text("المواعيد") }
+                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.FOLLOWUPS) }) { Text("المتابعات") }
+                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.REPORTS) }) { Text("التقارير") }
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("أحدث العملاء", style = MaterialTheme.typography.titleMedium)
+            Text("${recent.size} من ${count}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (loading && recent.isEmpty()) {
+            CircularProgressIndicator()
+        } else if (loadError.isNotBlank()) {
+            Text(loadError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        } else if (recent.isEmpty()) {
+            Text("لا توجد بيانات عملاء بعد. افتح صفحة العملاء لإضافة أول عميل.")
+            OutlinedButton(onClick = { onNavigate(PhaseOnePage.CUSTOMERS) }) { Text("إضافة عميل") }
+        } else {
+            recent.forEach { customer ->
+                CustomerCard(customer) { customer.id?.let(onOpenCustomer) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardStatusLine(label: String, value: String, ready: Boolean) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            value,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        )
     }
 }
 
