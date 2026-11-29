@@ -382,7 +382,7 @@ data class CustomerMessageEntry(
     val timeLabel: String get() = if (time > 0L) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)) else ""
 }
 
-data class VoicxCustomer(val id: String? = null, val phone: String, val name: String, val role: String = "", val company: String = "", val instructions: String = "", val notes: String = "", val groups: List<String> = emptyList(), val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(), val personalEmail: String = "", val workEmail: String = "", val phoneHasWhatsApp: Boolean = false, val emailContactConsent: Boolean = false, val whatsappContactConsent: Boolean = false, val smsContactConsent: Boolean = false, val contactFieldsProvided: Boolean = false, val activity: String = "", val location: String = "", val fuelNeed: String = "", val dailyConsumption: String = "", val monthlyConsumption: String = "", val expectedSupplyAt: String = "", val profileSource: String = "manual") {
+data class VoicxCustomer(val id: String? = null, val phone: String, val name: String, val role: String = "", val company: String = "", val instructions: String = "", val notes: String = "", val groups: List<String> = emptyList(), val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(), val personalEmail: String = "", val workEmail: String = "", val phoneHasWhatsApp: Boolean = false, val emailContactConsent: Boolean = false, val whatsappContactConsent: Boolean = false, val smsContactConsent: Boolean = false, val consentSource: String = "", val consentEvidence: String = "", val consentActor: String = "local-device-user", val contactFieldsProvided: Boolean = false, val activity: String = "", val location: String = "", val fuelNeed: String = "", val dailyConsumption: String = "", val monthlyConsumption: String = "", val expectedSupplyAt: String = "", val profileSource: String = "manual") {
     /** Human-readable command identifier; the UUID remains the internal SQLite key. */
     val reference: String get() = CustomerDirectoryPolicy.reference(this)
 }
@@ -502,6 +502,16 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         val existing = findByPhone(phone) ?: findByPhone(c.phone.trim())
         val contact = CustomerContactPolicy.valuesFor(c, existing)
         val id = c.id?.takeIf(String::isNotBlank) ?: existing?.id ?: idOrNew(null)
+        val consentChanges = listOf(
+            Triple("sms", existing?.smsContactConsent ?: false, contact.smsContactConsent),
+            Triple("email", existing?.emailContactConsent ?: false, contact.emailContactConsent),
+            Triple("whatsapp", existing?.whatsappContactConsent ?: false, contact.whatsappContactConsent),
+        ).filter { it.second != it.third }
+        if (consentChanges.any { it.third }) {
+            require(c.consentSource.isNotBlank() && c.consentEvidence.isNotBlank()) {
+                "لا يمكن تسجيل موافقة تسويقية دون تحديد مصدرها ودليلها"
+            }
+        }
         save("customers", id, mapOf(
             "phone" to phone,
             "name" to c.name.trim(),
@@ -526,8 +536,31 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "expectedSupplyAt" to c.expectedSupplyAt.trim().take(120),
             "profileSource" to c.profileSource.trim().take(120).ifBlank { "manual" },
         ))
+        consentChanges.forEach { (channel, previous, granted) ->
+            save("contact_consent_audit", UUID.randomUUID().toString(), mapOf(
+                "customerId" to id, "phone" to phone, "channel" to channel,
+                "granted" to granted, "previousGranted" to previous,
+                "actor" to c.consentActor.trim().ifBlank { "local-device-user" }.take(120),
+                "source" to c.consentSource.trim().take(120),
+                "evidence" to c.consentEvidence.trim().take(2000),
+                "createdAt" to System.currentTimeMillis(),
+            ))
+        }
         id
     }
+
+    fun hasCurrentConsent(customerId: String, channel: String): Boolean {
+        if (customerId.isBlank() || channel !in setOf("sms", "email", "whatsapp")) return false
+        val latest = query("contact_consent_audit") {
+            it.text("customerId") == customerId && it.text("channel") == channel
+        }.maxWithOrNull(compareBy<LocalDocument> { it.long("createdAt") }.thenBy { it.id })
+        return latest?.boolean("granted") == true
+    }
+
+    fun listContactConsentAudit(limit: Int = 100): List<LocalDocument> =
+        query("contact_consent_audit").sortedWith(
+            compareByDescending<LocalDocument> { it.long("createdAt") }.thenByDescending { it.id }
+        ).take(limit.coerceIn(1, 500))
 
     fun findById(id: String): VoicxCustomer? {
         if (id.isBlank()) return null
