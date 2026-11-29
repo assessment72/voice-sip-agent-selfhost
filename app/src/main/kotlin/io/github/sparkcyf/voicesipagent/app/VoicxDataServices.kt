@@ -90,6 +90,7 @@ internal object CustomerContactPolicy {
         val phoneHasWhatsApp: Boolean,
         val emailContactConsent: Boolean,
         val whatsappContactConsent: Boolean,
+        val smsContactConsent: Boolean,
     )
 
     /** Return a trimmed basic email address, or an empty value for blank/invalid input. */
@@ -104,6 +105,7 @@ internal object CustomerContactPolicy {
                 existing.phoneHasWhatsApp,
                 existing.emailContactConsent,
                 existing.whatsappContactConsent,
+                existing.smsContactConsent,
             )
         }
         return Values(
@@ -112,6 +114,7 @@ internal object CustomerContactPolicy {
             incoming.phoneHasWhatsApp,
             incoming.emailContactConsent,
             incoming.whatsappContactConsent,
+            incoming.smsContactConsent,
         )
     }
 }
@@ -373,7 +376,7 @@ data class CustomerMessageEntry(
     val timeLabel: String get() = if (time > 0L) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)) else ""
 }
 
-data class VoicxCustomer(val id: String? = null, val phone: String, val name: String, val role: String = "", val company: String = "", val instructions: String = "", val notes: String = "", val groups: List<String> = emptyList(), val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(), val personalEmail: String = "", val workEmail: String = "", val phoneHasWhatsApp: Boolean = false, val emailContactConsent: Boolean = false, val whatsappContactConsent: Boolean = false, val contactFieldsProvided: Boolean = false, val activity: String = "", val location: String = "", val fuelNeed: String = "", val dailyConsumption: String = "", val monthlyConsumption: String = "", val expectedSupplyAt: String = "", val profileSource: String = "manual") {
+data class VoicxCustomer(val id: String? = null, val phone: String, val name: String, val role: String = "", val company: String = "", val instructions: String = "", val notes: String = "", val groups: List<String> = emptyList(), val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = System.currentTimeMillis(), val personalEmail: String = "", val workEmail: String = "", val phoneHasWhatsApp: Boolean = false, val emailContactConsent: Boolean = false, val whatsappContactConsent: Boolean = false, val smsContactConsent: Boolean = false, val contactFieldsProvided: Boolean = false, val activity: String = "", val location: String = "", val fuelNeed: String = "", val dailyConsumption: String = "", val monthlyConsumption: String = "", val expectedSupplyAt: String = "", val profileSource: String = "manual") {
     /** Human-readable command identifier; the UUID remains the internal SQLite key. */
     val reference: String get() = CustomerDirectoryPolicy.reference(this)
 }
@@ -508,6 +511,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "phoneHasWhatsApp" to contact.phoneHasWhatsApp,
             "emailContactConsent" to contact.emailContactConsent,
             "whatsappContactConsent" to contact.whatsappContactConsent,
+            "smsContactConsent" to contact.smsContactConsent,
             "activity" to c.activity.trim().take(160),
             "location" to c.location.trim().take(240),
             "fuelNeed" to c.fuelNeed.trim().take(1000),
@@ -1518,7 +1522,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
 
     private fun scheduleFrom(d: LocalDocument) = CallSchedule(d.id, d.text("customerId"), d.text("phone"), d.long("runAt"), d.text("status"), d.text("note"), d.nullableText("campaignId"), d.nullableText("campaignCustomerId"), d.nullableText("idempotencyKey"), d.int("attempts"), d.text("recurrence").ifBlank { "none" }, d.long("recurrenceUntil").takeIf { it > 0L }, d.nullableText("recurrenceSeriesId"))
     private fun smsScheduleFrom(d: LocalDocument) = SmsSchedule(d.id, d.text("customerId"), d.text("phone"), d.long("runAt"), d.text("message"), d.text("status"), d.nullableText("campaignId"), d.text("note"), d.nullableText("campaignCustomerId"), d.nullableText("idempotencyKey"), d.int("attempts"), d.text("recurrence").ifBlank { "none" }, d.long("recurrenceUntil").takeIf { it > 0L }, d.nullableText("recurrenceSeriesId"))
-    private fun from(d: LocalDocument): VoicxCustomer? = VoicxCustomer(d.id, d.text("phone"), d.text("name"), d.text("role"), d.text("company"), d.text("instructions"), d.text("notes"), d.strings("groups"), d.long("createdAt"), d.long("updatedAt"), CustomerContactPolicy.emailOrEmpty(d.text("personalEmail")), CustomerContactPolicy.emailOrEmpty(d.text("workEmail")), d.boolean("phoneHasWhatsApp"), d.boolean("emailContactConsent"), d.boolean("whatsappContactConsent"), activity = d.text("activity"), location = d.text("location"), fuelNeed = d.text("fuelNeed"), dailyConsumption = d.text("dailyConsumption"), monthlyConsumption = d.text("monthlyConsumption"), expectedSupplyAt = d.text("expectedSupplyAt"), profileSource = d.text("profileSource").ifBlank { "legacy/unknown" })
+    private fun from(d: LocalDocument): VoicxCustomer? = VoicxCustomer(d.id, d.text("phone"), d.text("name"), d.text("role"), d.text("company"), d.text("instructions"), d.text("notes"), d.strings("groups"), d.long("createdAt"), d.long("updatedAt"), CustomerContactPolicy.emailOrEmpty(d.text("personalEmail")), CustomerContactPolicy.emailOrEmpty(d.text("workEmail")), d.boolean("phoneHasWhatsApp"), d.boolean("emailContactConsent"), d.boolean("whatsappContactConsent"), smsContactConsent = d.boolean("smsContactConsent"), activity = d.text("activity"), location = d.text("location"), fuelNeed = d.text("fuelNeed"), dailyConsumption = d.text("dailyConsumption"), monthlyConsumption = d.text("monthlyConsumption"), expectedSupplyAt = d.text("expectedSupplyAt"), profileSource = d.text("profileSource").ifBlank { "legacy/unknown" })
 }
 
 internal class SmsApiClient(private val apiKey: String, private val endpoint: String = "https://adasms-standalone.vercel.app/api/sms/send") {
