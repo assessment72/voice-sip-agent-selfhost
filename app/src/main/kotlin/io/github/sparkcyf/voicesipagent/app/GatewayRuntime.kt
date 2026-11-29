@@ -1109,10 +1109,9 @@ class GatewayRuntime private constructor(context: Context) {
                 AppLog.w("could not claim scheduled call", it)
                 return
             } ?: return
-            val scheduledCustomer = runCatching { customers.findById(schedule.customerId) }.getOrNull()
             val optedOut = runCatching { customers.isPhoneOptedOut(schedule.phone) }.getOrDefault(true)
             val campaignBlocked = runCatching { customers.campaignCustomerBlocked(schedule.campaignCustomerId) }.getOrDefault(true)
-            if (!CustomerSmsConsentPolicy.canSend(scheduledCustomer, optedOut, campaignBlocked)) {
+            if (optedOut || campaignBlocked) {
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
                 return@repeat
             }
@@ -1188,9 +1187,12 @@ class GatewayRuntime private constructor(context: Context) {
                 AppLog.w("could not claim scheduled SMS", it)
                 return
             } ?: return
-            if (customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
-                customers.isPhoneOptedOut(schedule.phone)) {
-                customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "customer missing, SMS consent absent, opted out, or campaign customer blocked")
+            val scheduledCustomer = runCatching { customers.findById(schedule.customerId) }.getOrNull()
+            val optedOut = runCatching { customers.isPhoneOptedOut(schedule.phone) }.getOrDefault(true)
+            val campaignBlocked = runCatching { customers.campaignCustomerBlocked(schedule.campaignCustomerId) }.getOrDefault(true)
+            val hasRecordedConsent = scheduledCustomer?.id?.let { runCatching { customers.hasCurrentConsent(it, "sms") }.getOrDefault(false) } ?: false
+            if (!CustomerSmsConsentPolicy.canSend(scheduledCustomer, hasRecordedConsent, optedOut, campaignBlocked)) {
+                customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "customer missing, explicit SMS consent absent, opted out, or campaign customer blocked")
                 return@repeat
             }
             if (settings.smsApiKey.isBlank()) {
@@ -1222,8 +1224,11 @@ class GatewayRuntime private constructor(context: Context) {
                         smsWriter.createFollowUp(customer, stage, latestReplies, latestHistory, salesAdminStore.assistantContext())
                     } else draft
                 } else schedule.message
-                if (customers.isPhoneOptedOut(normalizedPhone)) {
-                    customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "customer opted out before SMS submission")
+                val latestCustomer = customers.findById(schedule.customerId)
+                val latestConsent = latestCustomer?.id?.let { customers.hasCurrentConsent(it, "sms") } ?: false
+                if (customers.isPhoneOptedOut(normalizedPhone) ||
+                    !CustomerSmsConsentPolicy.canSend(latestCustomer, latestConsent, optedOut = false, campaignBlocked = false)) {
+                    customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "SMS consent was revoked before submission")
                     return@repeat
                 }
                 SmsApiClient(settings.smsApiKey).send(normalizedPhone, finalMessage).getOrThrow()
@@ -1259,7 +1264,7 @@ class GatewayRuntime private constructor(context: Context) {
     fun localDatabaseStatus(): String = "SQLite محلية متصلة؛ البيانات محفوظة داخل الهاتف"
     fun localDatabaseSummary(): String = runCatching {
         val db = firebaseStore.requireDatabase()
-        listOf("customers", "customer_memories", "customer_messages", "customer_sms_sequences", "customer_outreach_sequences", "customer_outreach_events", "outreach_templates", "call_summaries", "call_schedules", "sms_schedules", "campaigns", "campaign_customers", "sales_admin_leads", "schedule_reconciliation_audit")
+        listOf("customers", "customer_memories", "customer_messages", "customer_sms_sequences", "customer_outreach_sequences", "customer_outreach_events", "outreach_templates", "contact_consent_audit", "call_summaries", "call_schedules", "sms_schedules", "campaigns", "campaign_customers", "sales_admin_leads", "schedule_reconciliation_audit")
             .joinToString("\n") { "$it: ${db.count(it)}" }
     }.getOrElse { "تعذر قراءة قاعدة البيانات المحلية: ${it.javaClass.simpleName}" }
     fun automaticSchedulingReport(): String = runCatching {
@@ -1635,6 +1640,8 @@ class GatewayRuntime private constructor(context: Context) {
         "⚠️ مهام تحتاج مراجعة بشرية (${items.size} معروضة):\n\n$lines\n\nهذه القائمة للعرض فقط. لا تُعاد أي مهمة تلقائياً عند عودة الاتصال."
     }.getOrElse { "تعذر قراءة مهام المصالحة: ${it.javaClass.simpleName}" }
     fun salesAdminLeadsReport(): String = runCatching { customers.salesAdminLeadsReport() }.getOrElse { "تعذر تحميل طلبات الإدارة: ${it.javaClass.simpleName}" }
+    fun contactConsentAuditReport(): String = runCatching { customers.contactConsentAuditReport() }
+        .getOrElse { "تعذر تحميل سجل الموافقات: ${it.javaClass.simpleName}" }
     fun listCallSchedules(callback: (String) -> Unit) = worker.execute { callback(runCatching { customers.listSchedules().joinToString("\n") { "${it.id} | ${it.phone} | ${ScheduleCommandParser.displayTime(it.runAt)} | ${it.status} | التكرار: ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)} | ${ScheduleCommandParser.compactScheduleText(it.note)}" } }.getOrElse { "خطأ قراءة الجدولة: ${it.message ?: it.javaClass.simpleName}" }.ifBlank { "لا توجد مواعيد" }) }
     fun listAllSchedules(callback: (String) -> Unit) = worker.execute { callback(runCatching {
         val calls = customers.listSchedules(50).joinToString("\n") { "اتصال | ${it.id} | ${it.phone} | ${ScheduleCommandParser.displayTime(it.runAt)} | ${it.status} | التكرار: ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)} | ${ScheduleCommandParser.compactScheduleText(it.note)}" }
@@ -1655,7 +1662,7 @@ class GatewayRuntime private constructor(context: Context) {
             val customer = runCatching { customers.findByPhone(normalized) }.getOrNull()
             val optedOut = runCatching { customers.isPhoneOptedOut(normalized) }.getOrDefault(true)
             if (optedOut) "مرفوض: العميل ألغى الاشتراك وطلب عدم التواصل."
-            else if (!CustomerSmsConsentPolicy.canSend(customer, optedOut = false, campaignBlocked = false)) "مرفوض: لا توجد موافقة صريحة محفوظة على رسائل SMS التسويقية."
+            else if (!CustomerSmsConsentPolicy.canSend(customer, customer?.id?.let { runCatching { customers.hasCurrentConsent(it, "sms") }.getOrDefault(false) } ?: false, optedOut = false, campaignBlocked = false)) "مرفوض: لا توجد موافقة صريحة موثقة على رسائل SMS التسويقية."
             else SmsApiClient(settings.smsApiKey).send(normalized, message).fold({
                 customers.recordOutgoingSms(normalized, message)
                 it
