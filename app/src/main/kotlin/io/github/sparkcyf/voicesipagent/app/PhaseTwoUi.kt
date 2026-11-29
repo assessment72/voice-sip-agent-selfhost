@@ -4,10 +4,13 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -16,6 +19,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +58,32 @@ private fun choosePhaseTwoDateTime(context: Context, onSelected: (Long) -> Unit)
 private fun phaseTwoDateLabel(value: Long?): String =
     value?.takeIf { it > 0L }?.let { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it)) }
         ?: "لم يُحدد موعد"
+
+@Composable
+private fun CustomerPicker(rt: GatewayRuntime, onPicked: (VoicxCustomer) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var customers by remember { mutableStateOf(emptyList<VoicxCustomer>()) }
+    LaunchedEffect(rt) {
+        customers = kotlinx.coroutines.withContext(Dispatchers.IO) { rt.localDatabaseCustomerOptions(100, 0) }
+    }
+    OutlinedButton(onClick = { open = true }, enabled = customers.isNotEmpty()) {
+        Text(if (customers.isEmpty()) "لا يوجد عملاء متاحون" else "اختيار عميل من القائمة")
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("اختيار العميل") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                customers.forEach { customer ->
+                    TextButton(onClick = { onPicked(customer); open = false }, modifier = Modifier.fillMaxWidth()) {
+                        Text("${customer.name.ifBlank { "دون اسم" }} — ${customer.phone}")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { open = false }) { Text("إلغاء") } }
+    )
+}
 
 @Composable
 internal fun PhaseTwoContent(rt: GatewayRuntime, page: PhaseOnePage) {
@@ -144,6 +174,7 @@ private fun SchedulesManagementPage(rt: GatewayRuntime) {
     var result by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PhaseTwoCard("جدولة اتصال") {
+            CustomerPicker(rt) { customerId = it.id.orEmpty(); phone = it.phone }
             OutlinedTextField(customerId, { customerId = it }, Modifier.fillMaxWidth(), label = { Text("معرّف العميل") }, singleLine = true)
             OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("رقم الهاتف") }, singleLine = true)
             OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("ملاحظة وتعليمات الاتصال") })
@@ -221,6 +252,7 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
     var result by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PhaseTwoCard("جدولة رسالة SMS") {
+            CustomerPicker(rt) { customerId = it.id.orEmpty(); phone = it.phone }
             OutlinedTextField(customerId, { customerId = it }, Modifier.fillMaxWidth(), label = { Text("معرّف العميل") }, singleLine = true)
             OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("رقم الهاتف") }, singleLine = true)
             OutlinedTextField(message, { message = it }, Modifier.fillMaxWidth(), label = { Text("نص الرسالة") }, minLines = 3)
