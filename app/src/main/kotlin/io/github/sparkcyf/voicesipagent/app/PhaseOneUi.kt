@@ -315,8 +315,9 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
     var notice by remember { mutableStateOf("") }
     var loading by remember(id) { mutableStateOf(true) }
     var loadError by remember(id) { mutableStateOf("") }
+    var refresh by remember(id) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(id) {
+    LaunchedEffect(id, refresh) {
         loading = true
         loadError = ""
         try {
@@ -346,7 +347,7 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
         if (loading) CircularProgressIndicator()
         else if (loadError.isNotBlank()) {
             Text(loadError, color = MaterialTheme.colorScheme.error)
-            OutlinedButton(onClick = { /* Recomposition is driven by the selected customer route. */ }) { Text("تعذر التحديث؛ ارجع إلى العملاء ثم افتح الملف مجدداً") }
+            OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("إعادة المحاولة") }
         }
         else if (c == null) Text("تعذر العثور على العميل.")
         else {
