@@ -112,6 +112,7 @@ class GatewayRuntime private constructor(context: Context) {
     private val firebaseStore = VoicxFirebaseStore(app)
     private val customers = VoicxCustomerRepository(firebaseStore)
     private val customerOutreach = CustomerOutreachCoordinator(app, customers, { settings }) { AppLog.i(it) }
+    init { customerOutreach.onNeedsReview = { message -> onAdminAlert?.invoke(message) } }
     private val smsWriter = GeminiSmsWriter { settings.geminiApiKey }
     private val googleSheetsEvents = GoogleSheetsEventLogger()
 
@@ -220,6 +221,7 @@ class GatewayRuntime private constructor(context: Context) {
         },
     )
     @Volatile var onAiReport: ((List<String>) -> Unit)? = null
+    @Volatile var onAdminAlert: ((String) -> Unit)? = null
     /** Built-in SIP user agent. */
     @Volatile private var sip: CallEndpoint? = null
     @Volatile private var bridge: CallBridge? = null

@@ -104,7 +104,7 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
         PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES -> PhaseTwoContent(rt, page)
         PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES -> PhaseThreeContent(rt, page)
         PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS -> PhaseFourContent(rt, page)
-        PhaseOnePage.CONSENT -> ConsentCenterPage(rt)
+        PhaseOnePage.CONSENT -> ConsentCenterPage(rt, onOpenCustomer)
         PhaseOnePage.OUTREACH -> OutreachPage(rt)
         PhaseOnePage.SETTINGS -> Unit
     }

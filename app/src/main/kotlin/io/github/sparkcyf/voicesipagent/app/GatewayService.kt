@@ -310,6 +310,9 @@ class GatewayService : Service() {
         telegramConfigToken = token
         telegramConfigUserId = allowedUserId
         val runtime = GatewayRuntime.get(this)
+        runtime.onAdminAlert = { message ->
+            scope.launch(Dispatchers.IO) { runCatching { client.sendMessage(allowedUserId, message) } }
+        }
         runtime.onAiReport = { messages ->
             scope.launch(Dispatchers.IO) {
                 messages.forEach { message ->

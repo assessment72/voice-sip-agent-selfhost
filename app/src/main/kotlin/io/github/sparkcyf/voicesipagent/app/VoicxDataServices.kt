@@ -595,6 +595,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
 
     internal fun consentCenterSnapshot(): ConsentCenterSnapshot = ConsentCenterModel.build(
         query("contact_suppressions"), query("contact_channel_suppressions"), query("contact_consent_audit"),
+        customers = query("customers").mapNotNull(::from),
     )
 
     fun contactConsentAuditReport(limit: Int = 50): String =

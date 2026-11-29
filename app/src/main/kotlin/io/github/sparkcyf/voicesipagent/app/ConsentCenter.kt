@@ -34,12 +34,16 @@ internal data class ConsentEventRow(
     val createdAt: Long,
 )
 
+/** A customer whose stored consent flag has no documented grant in the audit trail, so sending stays blocked. */
+internal data class LegacyConsentRow(val customerId: String, val name: String, val maskedPhone: String, val channels: List<String>)
+
 internal data class ConsentCenterSnapshot(
     val globalBlocks: List<ConsentBlockRow>,
     val channelBlocks: List<ConsentBlockRow>,
     val events: List<ConsentEventRow>,
+    val legacy: List<LegacyConsentRow> = emptyList(),
 ) {
-    val isEmpty: Boolean get() = globalBlocks.isEmpty() && channelBlocks.isEmpty() && events.isEmpty()
+    val isEmpty: Boolean get() = globalBlocks.isEmpty() && channelBlocks.isEmpty() && events.isEmpty() && legacy.isEmpty()
 }
 
 /**
@@ -66,6 +70,7 @@ internal object ConsentCenterModel {
         channelSuppressions: List<LocalDocument>,
         auditEvents: List<LocalDocument>,
         eventLimit: Int = 100,
+        customers: List<VoicxCustomer> = emptyList(),
     ): ConsentCenterSnapshot {
         val global = globalSuppressions
             .filter { ContactChannelSuppressionPolicy.isSuppressed(it.text("reason")) }
@@ -84,12 +89,37 @@ internal object ConsentCenterModel {
                     it.text("actor"), it.text("source"), it.long("createdAt"),
                 )
             }
-        return ConsentCenterSnapshot(global, channel, events)
+        return ConsentCenterSnapshot(global, channel, events, legacyUndocumented(customers, auditEvents))
+    }
+
+    /**
+     * Customers with a consent flag set but no documented grant for that phone and channel. The newest
+     * audit event per (phone, channel) decides: a later revocation also leaves the flag undocumented.
+     */
+    fun legacyUndocumented(customers: List<VoicxCustomer>, auditEvents: List<LocalDocument>): List<LegacyConsentRow> {
+        val latestGranted = HashMap<Pair<String, String>, Pair<Long, Boolean>>()
+        auditEvents.forEach { event ->
+            val key = event.text("phone") to event.text("channel")
+            val at = event.long("createdAt")
+            val current = latestGranted[key]
+            if (current == null || at >= current.first) latestGranted[key] = at to event.boolean("granted")
+        }
+        fun documented(phone: String, channel: String) = latestGranted[phone to channel]?.second == true
+        return customers.mapNotNull { customer ->
+            val channels = buildList {
+                if (customer.smsContactConsent && !documented(customer.phone, "sms")) add("sms")
+                if (customer.emailContactConsent && !documented(customer.phone, "email")) add("email")
+                if (customer.whatsappContactConsent && !documented(customer.phone, "whatsapp")) add("whatsapp")
+            }
+            val id = customer.id
+            if (channels.isEmpty() || id == null) null
+            else LegacyConsentRow(id, customer.name, maskPhone(customer.phone), channels)
+        }.sortedBy { it.name }
     }
 }
 
 @Composable
-internal fun ConsentCenterPage(rt: GatewayRuntime) {
+internal fun ConsentCenterPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit = {}) {
     var refresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var snapshot by remember { mutableStateOf<ConsentCenterSnapshot?>(null) }
@@ -114,6 +144,7 @@ internal fun ConsentCenterPage(rt: GatewayRuntime) {
         else if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         else snapshot?.let { s ->
             if (s.isEmpty) Text("لا توجد موافقات موثقة أو أرقام محظورة بعد.")
+            LegacyConsentSection(s.legacy, onOpenCustomer)
             ConsentSection("حظر عدم الاتصال العام (مكالمات ورسائل)", s.globalBlocks.map { "${it.maskedPhone} | ${formatTime(it.updatedAt)}" })
             ConsentSection("حظر حسب القناة", s.channelBlocks.map { "${it.maskedPhone} | ${ConsentCenterModel.channelLabel(it.channel.orEmpty())} | ${formatTime(it.updatedAt)}" })
             ConsentSection("آخر تغييرات الموافقة", s.events.map {
@@ -133,6 +164,29 @@ private fun ConsentSection(title: String, lines: List<String>) {
             Text("$title (${lines.size})", style = MaterialTheme.typography.titleMedium)
             if (lines.isEmpty()) Text("لا توجد عناصر.", style = MaterialTheme.typography.bodySmall)
             else lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+@Composable
+private fun LegacyConsentSection(rows: List<LegacyConsentRow>, onOpenCustomer: (String) -> Unit) {
+    if (rows.isEmpty()) return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("موافقات قديمة بلا توثيق (${rows.size})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+            Text(
+                "هؤلاء العملاء لديهم علامة موافقة بلا سجل مصدر ودليل، لذلك الإرسال إليهم عبر القناة المذكورة مغلق. افتح العميل وعدّل نموذجه لتوثيق مصدر الموافقة ودليلها الحقيقيين. لا تُنشأ موافقة تلقائيًا.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            rows.take(100).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(row.name.ifBlank { "عميل" }, style = MaterialTheme.typography.bodyMedium)
+                        Text("${row.maskedPhone} | ${row.channels.joinToString("، ") { ConsentCenterModel.channelLabel(it) }}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedButton(onClick = { onOpenCustomer(row.customerId) }) { Text("فتح العميل") }
+                }
+            }
         }
     }
 }

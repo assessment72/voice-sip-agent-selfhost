@@ -16,6 +16,9 @@ internal class CustomerOutreachCoordinator(
     private val store = CustomerOutreachStore(context.applicationContext)
     private val running = AtomicBoolean(false)
 
+    /** Receives a ready-to-send admin alert whenever a sequence is quarantined for human review. */
+    @Volatile var onNeedsReview: ((String) -> Unit)? = null
+
     fun loadTemplates(): List<CustomerOutreachTemplate> = store.loadTemplates()
 
     fun saveTemplate(template: CustomerOutreachTemplate) = store.saveTemplate(template)
@@ -233,6 +236,10 @@ internal class CustomerOutreachCoordinator(
     private fun review(sequence: CustomerOutreachSequence, reason: String) {
         store.markNeedsReview(sequence.id, reason)
         logger("outreach sequence ${sequence.id} needs review: ${reason.take(220)}")
+        runCatching {
+            val name = customers.findById(sequence.customerId)?.name.orEmpty()
+            onNeedsReview?.invoke(OutreachAlerts.needsReview(sequence.id, name, sequence.stage, reason))
+        }
     }
 
     override fun close() = store.close()

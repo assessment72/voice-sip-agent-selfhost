@@ -65,3 +65,47 @@ class ConsentCenterModelTest {
         assertEquals("SMS", ConsentCenterModel.channelLabel("sms"))
     }
 }
+
+class LegacyConsentTest {
+    private fun audit(phone: String, channel: String, granted: Boolean, at: Long) = LocalDocument(
+        "e$at$channel", JSONObject().put("phone", phone).put("channel", channel).put("granted", granted).put("createdAt", at),
+    )
+
+    private fun customer(id: String, phone: String, sms: Boolean = false, email: Boolean = false, whatsapp: Boolean = false) =
+        VoicxCustomer(id = id, phone = phone, name = "n$id", smsContactConsent = sms, emailContactConsent = email, whatsappContactConsent = whatsapp)
+
+    @Test fun flagWithoutAuditGrantIsListedAsUndocumented() {
+        val rows = ConsentCenterModel.legacyUndocumented(listOf(customer("1", "+967730501035", sms = true)), emptyList())
+        assertEquals(listOf("sms"), rows.single().channels)
+        assertFalse(rows.single().maskedPhone.contains("730501"))
+    }
+
+    @Test fun documentedGrantRemovesTheCustomerFromTheList() {
+        val rows = ConsentCenterModel.legacyUndocumented(
+            listOf(customer("1", "+967730501035", sms = true)),
+            listOf(audit("+967730501035", "sms", true, 10)),
+        )
+        assertTrue(rows.isEmpty())
+    }
+
+    @Test fun newestRevocationLeavesTheFlagUndocumented() {
+        val rows = ConsentCenterModel.legacyUndocumented(
+            listOf(customer("1", "+967730501035", sms = true)),
+            listOf(audit("+967730501035", "sms", true, 10), audit("+967730501035", "sms", false, 20)),
+        )
+        assertEquals(1, rows.size)
+    }
+
+    @Test fun onlyChannelsWithFlagsAndNoGrantAreReportedAndCustomersWithoutIdAreSkipped() {
+        val rows = ConsentCenterModel.legacyUndocumented(
+            listOf(
+                customer("1", "+967730501035", sms = true, email = true, whatsapp = true),
+                customer("2", "+967711111111"),
+                VoicxCustomer(id = null, phone = "+967722222222", name = "x", smsContactConsent = true),
+            ),
+            listOf(audit("+967730501035", "email", true, 5)),
+        )
+        assertEquals(1, rows.size)
+        assertEquals(listOf("sms", "whatsapp"), rows.single().channels)
+    }
+}
