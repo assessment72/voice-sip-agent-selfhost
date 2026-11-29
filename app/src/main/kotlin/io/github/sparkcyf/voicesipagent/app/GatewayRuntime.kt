@@ -1109,7 +1109,7 @@ class GatewayRuntime private constructor(context: Context) {
                 AppLog.w("could not claim scheduled call", it)
                 return
             } ?: return
-            val optedOut = runCatching { customers.isChannelOptedOut(schedule.phone, "sms") }.getOrDefault(true)
+            val optedOut = runCatching { customers.isPhoneOptedOut(schedule.phone) }.getOrDefault(true)
             val campaignBlocked = runCatching { customers.campaignCustomerBlocked(schedule.campaignCustomerId) }.getOrDefault(true)
             if (optedOut || campaignBlocked) {
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
@@ -1188,7 +1188,7 @@ class GatewayRuntime private constructor(context: Context) {
                 return
             } ?: return
             val scheduledCustomer = runCatching { customers.findById(schedule.customerId) }.getOrNull()
-            val optedOut = runCatching { customers.isPhoneOptedOut(schedule.phone) }.getOrDefault(true)
+            val optedOut = runCatching { customers.isChannelOptedOut(schedule.phone, "sms") }.getOrDefault(true)
             val campaignBlocked = runCatching { customers.campaignCustomerBlocked(schedule.campaignCustomerId) }.getOrDefault(true)
             val hasRecordedConsent = scheduledCustomer?.id?.let { runCatching { customers.hasCurrentConsent(it, "sms") }.getOrDefault(false) } ?: false
             if (!CustomerSmsConsentPolicy.canSend(scheduledCustomer, hasRecordedConsent, optedOut, campaignBlocked)) {
