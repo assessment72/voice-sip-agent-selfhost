@@ -562,9 +562,23 @@ ${context.salesInfo}
             }, delayMs, TimeUnit.MILLISECONDS)
         }
 
+        private val generation = AtomicInteger(0)
+        private val reconnectAttempts = AtomicInteger(0)
+        @Volatile private var everConnected = false
+
         fun start() {
             transition(LegState.PROCEEDING)
-            client = GeminiLiveClient(key(), model(), prompt, port::addOutput,
+            client = createClient(prompt, resuming = false)
+            runCatching { client?.connect() }.onFailure {
+                failureDetail = "Gemini client setup failed (${it.javaClass.simpleName})"
+                AppLog.w(failureDetail)
+                hangup(HangupCause.INTERNAL_ERROR)
+            }
+        }
+
+        private fun createClient(instructions: String, resuming: Boolean): GeminiLiveClient {
+            val gen = generation.incrementAndGet()
+            return GeminiLiveClient(key(), model(), instructions, port::addOutput,
                 { text ->
                     // Gemini can emit punctuation-only partials for noise or an empty turn;
                     // they are not evidence that the caller said something meaningful.
@@ -596,11 +610,29 @@ ${context.salesInfo}
                     outputText = (outputText + " " + text).trim().takeLast(12_000)
                     appendTranscript("Gemini", text)
                 },
-                { transition(LegState.CONNECTED); publishMedia(port) },
+                {
+                    if (gen == generation.get()) {
+                        everConnected = true
+                        if (resuming) {
+                            val queued = client?.sendClientText(GeminiReconnectPolicy.resumeTurn()) == true
+                            AppLog.i("Gemini Live reconnected; resume turn queued=$queued")
+                        } else {
+                            transition(LegState.CONNECTED); publishMedia(port)
+                        }
+                    }
+                },
                 { detail ->
-                    failureDetail = detail
-                    AppLog.w("Gemini Live call failed: $detail")
-                    if (state != LegState.ENDED) hangup(HangupCause.NETWORK_ERROR)
+                    if (gen == generation.get() && state != LegState.ENDED) {
+                        if (everConnected && GeminiReconnectPolicy.shouldRetry(detail, reconnectAttempts.get())) {
+                            val attempt = reconnectAttempts.incrementAndGet()
+                            AppLog.w("Gemini Live dropped ($detail); reconnect attempt $attempt")
+                            scheduleReconnect(attempt)
+                        } else {
+                            failureDetail = detail
+                            AppLog.w("Gemini Live call failed: $detail")
+                            hangup(HangupCause.NETWORK_ERROR)
+                        }
+                    }
                 },
                 {
                     completedTurns.incrementAndGet()
@@ -609,10 +641,30 @@ ${context.salesInfo}
                     scheduleCallerSilenceRecovery()
                 },
                 { port.interruptOutput() })
-            runCatching { client?.connect() }.onFailure {
-                failureDetail = "Gemini client setup failed (${it.javaClass.simpleName})"
+        }
+
+        /** Drops the dead socket and opens a fresh session; the phone call itself stays up. */
+        private fun scheduleReconnect(attempt: Int) {
+            val dead = client
+            client = null
+            dead?.close()
+            runCatching {
+                hangupScheduler.schedule({ reconnectNow() }, GeminiReconnectPolicy.backoffMs(attempt), TimeUnit.MILLISECONDS)
+            }.onFailure {
+                failureDetail = "Gemini reconnect could not be scheduled"
+                if (state != LegState.ENDED) hangup(HangupCause.NETWORK_ERROR)
+            }
+        }
+
+        private fun reconnectNow() {
+            if (state == LegState.ENDED) return
+            val transcript = synchronized(transcriptLock) { conversationTranscript.toString() }
+            val fresh = createClient(prompt + GeminiReconnectPolicy.resumeContext(transcript), resuming = true)
+            client = fresh
+            runCatching { fresh.connect() }.onFailure {
+                failureDetail = "Gemini reconnect failed (${it.javaClass.simpleName})"
                 AppLog.w(failureDetail)
-                hangup(HangupCause.INTERNAL_ERROR)
+                if (state != LegState.ENDED) hangup(HangupCause.NETWORK_ERROR)
             }
         }
 

@@ -166,6 +166,8 @@ internal class GeminiLiveClient(
 
     /** Sends one 20 ms, 8 kHz PCM frame interpolated to Gemini's 16 kHz input rate. */
     fun sendPcm8(frame: ShortArray): Boolean {
+        // Realtime input before setupComplete would precede the setup message on a reconnecting socket.
+        if (!setupComplete || closed) return false
         val bytes = ByteArray(frame.size * 4)
         var p = 0
         for (i in frame.indices) {
@@ -187,6 +189,7 @@ internal class GeminiLiveClient(
 
     /** Hybrid VAD: finalize the current audio turn without disabling server-side VAD. */
     fun sendAudioStreamEnd(): Boolean {
+        if (!setupComplete || closed) return false
         val message = JSONObject().put("realtimeInput", JSONObject().put("audioStreamEnd", true))
         val queued = socket?.send(message.toString()) == true
         AppLog.i("Gemini Live audio stream end queued=$queued")
