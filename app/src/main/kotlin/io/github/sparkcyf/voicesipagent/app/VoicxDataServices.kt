@@ -98,6 +98,7 @@ internal object ContactChannelSuppressionPolicy {
         require(normalizedPhone.isNotBlank() && channel in channels)
         return "$normalizedPhone:$channel"
     }
+    fun isSuppressed(reason: String): Boolean = reason == "opted_out"
     fun isBlocked(globalOptOut: Boolean, channelOptOut: Boolean): Boolean = globalOptOut || channelOptOut
 }
 
@@ -1230,7 +1231,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         val normalized = runCatching { PhoneNumberNormalizer.normalizeYemen(phone) }.getOrNull() ?: return true
         val globalOptOut = isPhoneOptedOut(normalized)
         val channelOptOut = read("contact_channel_suppressions", ContactChannelSuppressionPolicy.key(normalized, channel))
-            ?.text("reason") == "opted_out"
+            ?.text("reason")?.let(ContactChannelSuppressionPolicy::isSuppressed) == true
         return ContactChannelSuppressionPolicy.isBlocked(globalOptOut, channelOptOut)
     }
 
