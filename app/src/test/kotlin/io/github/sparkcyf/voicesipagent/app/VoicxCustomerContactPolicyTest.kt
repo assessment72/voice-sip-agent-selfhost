@@ -46,6 +46,8 @@ class VoicxCustomerContactPolicyTest {
         assertEquals(true, ContactChannelSuppressionPolicy.isBlocked(globalOptOut = false, channelOptOut = true))
         assertEquals(false, ContactChannelSuppressionPolicy.isBlocked(globalOptOut = false, channelOptOut = false))
         assertEquals(true, ContactChannelSuppressionPolicy.isBlocked(globalOptOut = true, channelOptOut = false))
+        assertEquals(true, ContactChannelSuppressionPolicy.isSuppressed("opted_out"))
+        assertEquals(false, ContactChannelSuppressionPolicy.isSuppressed("consent_restored"))
     }
 
     @Test fun legacyCustomerDocumentsDecodeMissingConsentAsFalse() {
