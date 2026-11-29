@@ -1109,7 +1109,7 @@ class GatewayRuntime private constructor(context: Context) {
                 AppLog.w("could not claim scheduled call", it)
                 return
             } ?: return
-            val optedOut = runCatching { customers.isPhoneOptedOut(schedule.phone) }.getOrDefault(true)
+            val optedOut = runCatching { customers.isChannelOptedOut(schedule.phone, "sms") }.getOrDefault(true)
             val campaignBlocked = runCatching { customers.campaignCustomerBlocked(schedule.campaignCustomerId) }.getOrDefault(true)
             if (optedOut || campaignBlocked) {
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
@@ -1226,7 +1226,7 @@ class GatewayRuntime private constructor(context: Context) {
                 } else schedule.message
                 val latestCustomer = customers.findById(schedule.customerId)
                 val latestConsent = latestCustomer?.id?.let { customers.hasCurrentConsent(it, "sms") } ?: false
-                if (customers.isPhoneOptedOut(normalizedPhone) ||
+                if (customers.isChannelOptedOut(normalizedPhone, "sms") ||
                     !CustomerSmsConsentPolicy.canSend(latestCustomer, latestConsent, optedOut = false, campaignBlocked = false)) {
                     customers.updateSmsScheduleStatus(schedule.id.orEmpty(), "cancelled", "SMS consent was revoked before submission")
                     return@repeat
@@ -1660,7 +1660,7 @@ class GatewayRuntime private constructor(context: Context) {
     fun sendSms(phone: String, message: String, callback: (String) -> Unit) = worker.execute {
         callback(runCatching { PhoneNumberNormalizer.normalizeYemen(phone) }.fold({ normalized ->
             val customer = runCatching { customers.findByPhone(normalized) }.getOrNull()
-            val optedOut = runCatching { customers.isPhoneOptedOut(normalized) }.getOrDefault(true)
+            val optedOut = runCatching { customers.isChannelOptedOut(normalized, "sms") }.getOrDefault(true)
             if (optedOut) "مرفوض: العميل ألغى الاشتراك وطلب عدم التواصل."
             else if (!CustomerSmsConsentPolicy.canSend(customer, customer?.id?.let { runCatching { customers.hasCurrentConsent(it, "sms") }.getOrDefault(false) } ?: false, optedOut = false, campaignBlocked = false)) "مرفوض: لا توجد موافقة صريحة موثقة على رسائل SMS التسويقية."
             else SmsApiClient(settings.smsApiKey).send(normalized, message).fold({
