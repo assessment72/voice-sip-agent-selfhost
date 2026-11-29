@@ -128,6 +128,13 @@ internal data class AiCallReport(
     val lastSpeechEndAt: Long? = null,
     val firstInputSentAt: Long? = null,
     val callId: String = "",
+    val inputPeakDbfs: Double? = null,
+    val inputRmsDbfs: Double? = null,
+    val inputSilentFrames: Long = 0,
+    val inputMeasuredFrames: Long = 0,
+    val uplinkQueuePeakBytes: Long = 0,
+    val uplinkBacklogDrops: Long = 0,
+    val geminiSetupMs: Long? = null,
 ) {
     fun telegramMessages(): List<String> {
         val summary = buildString {
@@ -142,6 +149,10 @@ internal data class AiCallReport(
         appendLine("التقاط وإرسال الصوت: ${inputFrames > 0} (${inputFrames} إطار قُبل من ${inputAttempts}؛ فشل الإرسال: ${inputSendFailures})")
         appendLine("استقبال صوت Gemini: ${outputFrames > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار مشغّل)")
         appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء للطابور: ${outputQueuePeak}/1000")
+        if (inputPeakDbfs != null && inputRmsDbfs != null) {
+            appendLine("مستوى صوت العميل الداخل: ذروة ${"%.1f".format(inputPeakDbfs)} dBFS؛ RMS ${"%.1f".format(inputRmsDbfs)} dBFS؛ إطارات شبه صامتة: $inputSilentFrames من $inputMeasuredFrames")
+        }
+        appendLine("تراكم الرفع إلى Gemini: ذروة $uplinkQueuePeakBytes بايت؛ إطارات أُسقطت بسبب التراكم: $uplinkBacklogDrops" + (geminiSetupMs?.let { "؛ زمن إعداد Gemini: $it مللي ثانية" } ?: ""))
         // Measure first-response latency from the detected end of caller speech, not from
         // the last continuously streamed input frame (which may occur after Gemini responds).
         val responseMs = if (firstInputSentAt != null && firstOutputAt != null) (firstOutputAt - firstInputSentAt).takeIf { it >= 0 } else null
@@ -564,6 +575,9 @@ ${context.salesInfo}
 
         private val generation = AtomicInteger(0)
         private val reconnectAttempts = AtomicInteger(0)
+        @Volatile private var priorQueuePeak = 0L
+        @Volatile private var priorBacklogDrops = 0L
+        @Volatile private var firstSetupMs: Long? = null
         @Volatile private var everConnected = false
 
         fun start() {
@@ -613,6 +627,7 @@ ${context.salesInfo}
                 {
                     if (gen == generation.get()) {
                         everConnected = true
+                        if (firstSetupMs == null) firstSetupMs = client?.setupLatencyMs
                         if (resuming) {
                             val queued = client?.sendClientText(GeminiReconnectPolicy.resumeTurn()) == true
                             AppLog.i("Gemini Live reconnected; resume turn queued=$queued")
@@ -647,6 +662,10 @@ ${context.salesInfo}
         private fun scheduleReconnect(attempt: Int) {
             val dead = client
             client = null
+            if (dead != null) {
+                priorQueuePeak = maxOf(priorQueuePeak, dead.peakQueueBytes)
+                priorBacklogDrops += dead.backlogDrops
+            }
             dead?.close()
             runCatching {
                 hangupScheduler.schedule({ reconnectNow() }, GeminiReconnectPolicy.backoffMs(attempt), TimeUnit.MILLISECONDS)
@@ -673,6 +692,8 @@ ${context.salesInfo}
         override fun hangup(cause: HangupCause) {
             if (state == LegState.ENDED) return
             hangupScheduler.shutdownNow()
+            val finalQueuePeak = maxOf(priorQueuePeak, client?.peakQueueBytes ?: 0L)
+            val finalBacklogDrops = priorBacklogDrops + (client?.backlogDrops ?: 0L)
             client?.close()
             publishMedia(null)
             transition(LegState.ENDED, cause)
@@ -684,7 +705,10 @@ ${context.salesInfo}
                 port.outputDroppedFrames, port.outputQueuePeak, port.lastInputSentAt, port.firstOutputAt,
                 port.firstOutputQueuedAt, port.firstOutputPlayedAt, turnCompleteAt,
                 turnStats.first, turnStats.second, turnStats.third, speechStats.first, speechStats.second,
-                completedTurns.get(), synchronized(transcriptLock) { conversationTranscript.toString() }, port.lastSpeechEndAt, port.firstInputSentAt, id))
+                completedTurns.get(), synchronized(transcriptLock) { conversationTranscript.toString() }, port.lastSpeechEndAt, port.firstInputSentAt, id,
+                inputPeakDbfs = port.inputMeter.peakDbfs(), inputRmsDbfs = port.inputMeter.rmsDbfs(),
+                inputSilentFrames = port.inputMeter.nearSilentFrames, inputMeasuredFrames = port.inputMeter.frames,
+                uplinkQueuePeakBytes = finalQueuePeak, uplinkBacklogDrops = finalBacklogDrops, geminiSetupMs = firstSetupMs))
             onEnd()
         }
         private fun appendTranscript(speaker: String, text: String) {
@@ -715,6 +739,7 @@ ${context.salesInfo}
             private var playbackNextFrame: ShortArray? = null
             private var playbackPosition = 0.0
             @Volatile var inputFrames = 0L
+            val inputMeter = AudioLevelMeter()
             @Volatile var inputAttempts = 0L
             @Volatile var inputSendFailures = 0L
             @Volatile var outputFrames = 0L
@@ -790,6 +815,7 @@ ${context.salesInfo}
                     endCallerTurn = true
                 }
                 inputAttempts++
+                inputMeter.add(frame)
                 if (client?.sendPcm8(frame) == true) {
                     inputFrames++
                     val sentAt = SystemClock.elapsedRealtime()

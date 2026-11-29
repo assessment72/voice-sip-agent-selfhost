@@ -41,11 +41,23 @@ internal class GeminiLiveClient(
     @Volatile private var setupComplete = false
     @Volatile private var setupQueued = false
     @Volatile private var setupTimeout: ScheduledFuture<*>? = null
+    @Volatile private var connectStartedAt = 0L
+
+    /** Milliseconds from opening the socket to setupComplete, or null if setup never completed. */
+    @Volatile var setupLatencyMs: Long? = null
+        private set
+    /** Largest number of bytes that waited in the WebSocket send queue (slow uplink indicator). */
+    @Volatile var peakQueueBytes = 0L
+        private set
+    /** Microphone frames skipped because the uplink backlog exceeded [UplinkBacklogPolicy.MAX_QUEUE_BYTES]. */
+    @Volatile var backlogDrops = 0L
+        private set
 
     fun connect() {
         require(apiKey.isNotBlank()) { "Gemini API key is not configured" }
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
         val request = Request.Builder().url(url).build()
+        connectStartedAt = System.currentTimeMillis()
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 AppLog.i("Gemini Live WebSocket opened (HTTP ${response.code}); sending setup for $model")
@@ -98,6 +110,7 @@ internal class GeminiLiveClient(
     internal fun handle(message: JSONObject) {
         if (message.has("setupComplete")) {
             setupComplete = true
+            setupLatencyMs = (System.currentTimeMillis() - connectStartedAt).takeIf { connectStartedAt > 0 }
             setupTimeout?.cancel(false)
             AppLog.i("Gemini Live setup completed")
             onReady()
@@ -182,7 +195,15 @@ internal class GeminiLiveClient(
         val audio = JSONObject()
             .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
             .put("mimeType", "audio/pcm;rate=16000")
-        val queued = socket?.send(JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString()) == true
+        val ws = socket ?: return false
+        val backlog = ws.queueSize()
+        if (backlog > peakQueueBytes) peakQueueBytes = backlog
+        if (UplinkBacklogPolicy.shouldDrop(backlog)) {
+            // Stale audio is worth less than a prompt answer: skip it so the queue can drain.
+            if (backlogDrops++ % 50L == 0L) AppLog.w("Gemini Live uplink backlog ${backlog} bytes; dropping frames to stay near real time")
+            return false
+        }
+        val queued = ws.send(JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString())
         if (!queued) AppLog.w("Gemini Live rejected an outgoing audio frame")
         return queued
     }
