@@ -41,12 +41,20 @@ class VoicxCustomerContactPolicyTest {
         assertEquals(true, ConsentAuditPolicy.validChange(granting = false, source = "customer STOP request", evidence = "STOP"))
     }
 
+    @Test fun channelOptOutDoesNotBecomeGlobalAndGlobalOptOutBlocksEveryChannel() {
+        assertEquals("730501035:sms", ContactChannelSuppressionPolicy.key("730501035", "sms"))
+        assertEquals(true, ContactChannelSuppressionPolicy.isBlocked(globalOptOut = false, channelOptOut = true))
+        assertEquals(false, ContactChannelSuppressionPolicy.isBlocked(globalOptOut = false, channelOptOut = false))
+        assertEquals(true, ContactChannelSuppressionPolicy.isBlocked(globalOptOut = true, channelOptOut = false))
+    }
+
     @Test fun legacyCustomerDocumentsDecodeMissingConsentAsFalse() {
         val legacyDocument = LocalDocument("legacy-id", JSONObject().put("phone", "+967730501035").put("name", "Legacy"))
 
         assertFalse(legacyDocument.boolean("phoneHasWhatsApp"))
         assertFalse(legacyDocument.boolean("emailContactConsent"))
         assertFalse(legacyDocument.boolean("whatsappContactConsent"))
+        assertFalse(legacyDocument.boolean("smsContactConsent"))
     }
 
     @Test fun legacyReAddPreservesContactValuesWhileExplicitInputCanRevokeConsent() {
