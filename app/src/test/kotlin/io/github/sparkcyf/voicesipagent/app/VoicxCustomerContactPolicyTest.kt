@@ -24,6 +24,15 @@ class VoicxCustomerContactPolicyTest {
         assertFalse(customer.smsContactConsent)
     }
 
+    @Test fun smsMarketingRequiresExplicitConsentAndNoSuppression() {
+        val customer = VoicxCustomer(phone = "+967730501035", name = "Example")
+        assertFalse(CustomerSmsConsentPolicy.canSend(customer, optedOut = false, campaignBlocked = false))
+        assertFalse(CustomerSmsConsentPolicy.canSend(null, optedOut = false, campaignBlocked = false))
+        assertFalse(CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), optedOut = true, campaignBlocked = false))
+        assertFalse(CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), optedOut = false, campaignBlocked = true))
+        assertEquals(true, CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), optedOut = false, campaignBlocked = false))
+    }
+
     @Test fun legacyCustomerDocumentsDecodeMissingConsentAsFalse() {
         val legacyDocument = LocalDocument("legacy-id", JSONObject().put("phone", "+967730501035").put("name", "Legacy"))
 
