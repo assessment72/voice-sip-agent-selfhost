@@ -237,22 +237,32 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     var refresh by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val importJson = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) rt.importCustomersJson(uri) { result -> scope.launch { message = result; refresh++ } }
     }
     LaunchedEffect(query, refresh) {
         loading = true
-        data = withContext(Dispatchers.IO) {
-            if (query.isBlank()) rt.localDatabaseCustomerOptions(100, 0)
-            else rt.searchLocalCustomers(query, 100)
+        loadError = ""
+        try {
+            data = withContext(Dispatchers.IO) {
+                if (query.isBlank()) rt.localDatabaseCustomerOptions(100, 0)
+                else rt.searchLocalCustomers(query, 100)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadError = "تعذر تحميل العملاء. تحقق من قاعدة البيانات ثم أعد المحاولة."
+        } finally {
+            loading = false
         }
-        loading = false
     }
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("العملاء", style = MaterialTheme.typography.headlineSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("تحديث") }
                 OutlinedButton(onClick = { importJson.launch(arrayOf("application/json", "text/json", "text/plain")) }) { Text("استيراد JSON") }
                 Button(onClick = { showAdd = true }) { Text("إضافة عميل") }
             }
@@ -260,6 +270,12 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("بحث بالاسم أو الهاتف أو الشركة") }, singleLine = true)
         Text("النتائج: ${data.size}", style = MaterialTheme.typography.bodySmall)
         if (loading) CircularProgressIndicator()
+        if (loadError.isNotBlank()) {
+            Text(loadError, color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("إعادة المحاولة") }
+        } else if (!loading && data.isEmpty()) {
+            Text(if (query.isBlank()) "لا يوجد عملاء محفوظون بعد." else "لا توجد نتائج مطابقة للبحث.")
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             data.forEach { c -> CustomerCard(c) { c.id?.let(onOpenCustomer) } }
         }
@@ -298,24 +314,40 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
     var edit by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var loading by remember(id) { mutableStateOf(true) }
+    var loadError by remember(id) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     LaunchedEffect(id) {
-        if (!id.isNullOrBlank()) {
-            val loaded = withContext(Dispatchers.IO) {
-                val loadedCustomer = rt.localCustomer(id)
-                loadedCustomer to loadedCustomer?.let {
-                    rt.localCallHistory(it.phone, 20) to rt.localCustomerMessages(it.id.orEmpty(), 20)
+        loading = true
+        loadError = ""
+        try {
+            if (!id.isNullOrBlank()) {
+                val loaded = withContext(Dispatchers.IO) {
+                    val loadedCustomer = rt.localCustomer(id)
+                    loadedCustomer to loadedCustomer?.let {
+                        rt.localCallHistory(it.phone, 20) to rt.localCustomerMessages(it.id.orEmpty(), 20)
+                    }
                 }
+                customer = loaded.first
+                loaded.second?.let { (loadedCalls, loadedMessages) -> calls = loadedCalls; messages = loadedMessages }
+            } else {
+                customer = null
             }
-            customer = loaded.first
-            loaded.second?.let { (loadedCalls, loadedMessages) -> calls = loadedCalls; messages = loadedMessages }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadError = "تعذر تحميل ملف العميل وسجل تواصله. أعد المحاولة."
+        } finally {
+            loading = false
         }
-        loading = false
     }
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         TextButton(onClick = onBack) { Text("رجوع إلى العملاء") }
         val c = customer
         if (loading) CircularProgressIndicator()
+        else if (loadError.isNotBlank()) {
+            Text(loadError, color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = { /* Recomposition is driven by the selected customer route. */ }) { Text("تعذر التحديث؛ ارجع إلى العملاء ثم افتح الملف مجدداً") }
+        }
         else if (c == null) Text("تعذر العثور على العميل.")
         else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -439,11 +471,21 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
     var source by remember { mutableStateOf("all") }
     var direction by remember { mutableStateOf("all") }
     var loading by remember { mutableStateOf(true) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var loadError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(rt) {
+    LaunchedEffect(rt, refresh) {
         loading = true
-        calls = withContext(Dispatchers.IO) { rt.localCallHistory(null, 200) }
-        loading = false
+        loadError = ""
+        try {
+            calls = withContext(Dispatchers.IO) { rt.localCallHistory(null, 200) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadError = "تعذر تحميل سجل المكالمات. أعد المحاولة."
+        } finally {
+            loading = false
+        }
     }
     val visible = calls.filter { item ->
         val sourceMatches = source == "all" || item.source == source
@@ -454,8 +496,15 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
         sourceMatches && directionMatches
     }
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Text("المكالمات وسجلها", style = MaterialTheme.typography.headlineSmall)
-        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("المكالمات وسجلها", style = MaterialTheme.typography.headlineSmall)
+            OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("تحديث") }
+        }
+        if (loadError.isNotBlank()) {
+            Text(loadError, color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("إعادة المحاولة") }
+        }
+        Card(Modifier.fillMaxWidth()) { { Column(Modifier.padding(13.dp)) {
             Text("المكالمات الحالية", style = MaterialTheme.typography.titleMedium)
             Text(health.calls.summary); Text(health.session ?: "لا توجد مكالمة نشطة")
         } }
