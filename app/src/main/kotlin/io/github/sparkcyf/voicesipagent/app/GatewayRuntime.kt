@@ -1110,9 +1110,9 @@ class GatewayRuntime private constructor(context: Context) {
                 return
             } ?: return
             val scheduledCustomer = runCatching { customers.findById(schedule.customerId) }.getOrNull()
-            if (scheduledCustomer == null || !scheduledCustomer.smsContactConsent ||
-                customers.campaignCustomerBlocked(schedule.campaignCustomerId) ||
-                customers.isPhoneOptedOut(schedule.phone)) {
+            val optedOut = runCatching { customers.isPhoneOptedOut(schedule.phone) }.getOrDefault(true)
+            val campaignBlocked = runCatching { customers.campaignCustomerBlocked(schedule.campaignCustomerId) }.getOrDefault(true)
+            if (!CustomerSmsConsentPolicy.canSend(scheduledCustomer, optedOut, campaignBlocked)) {
                 customers.updateScheduleStatus(schedule.id.orEmpty(), "cancelled", "contact is opted out or campaign customer is blocked")
                 return@repeat
             }
@@ -1653,8 +1653,9 @@ class GatewayRuntime private constructor(context: Context) {
     fun sendSms(phone: String, message: String, callback: (String) -> Unit) = worker.execute {
         callback(runCatching { PhoneNumberNormalizer.normalizeYemen(phone) }.fold({ normalized ->
             val customer = runCatching { customers.findByPhone(normalized) }.getOrNull()
-            if (customers.isPhoneOptedOut(normalized)) "مرفوض: العميل ألغى الاشتراك وطلب عدم التواصل."
-            else if (customer == null || !customer.smsContactConsent) "مرفوض: لا توجد موافقة صريحة محفوظة على رسائل SMS التسويقية."
+            val optedOut = runCatching { customers.isPhoneOptedOut(normalized) }.getOrDefault(true)
+            if (optedOut) "مرفوض: العميل ألغى الاشتراك وطلب عدم التواصل."
+            else if (!CustomerSmsConsentPolicy.canSend(customer, optedOut = false, campaignBlocked = false)) "مرفوض: لا توجد موافقة صريحة محفوظة على رسائل SMS التسويقية."
             else SmsApiClient(settings.smsApiKey).send(normalized, message).fold({
                 customers.recordOutgoingSms(normalized, message)
                 it
