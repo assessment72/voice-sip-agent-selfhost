@@ -90,6 +90,10 @@ internal object CustomerSmsConsentPolicy {
 internal object ConsentAuditPolicy {
     fun validChange(granting: Boolean, source: String, evidence: String): Boolean =
         source.isNotBlank() && (!granting || evidence.isNotBlank())
+
+    /** Strictly increasing per customer/channel even when multiple events share one millisecond. */
+    fun nextTimestamp(now: Long, previous: Long?): Long =
+        maxOf(now.coerceAtLeast(1L), (previous ?: 0L) + 1L)
 }
 
 internal object ContactChannelSuppressionPolicy {
@@ -552,6 +556,10 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "profileSource" to c.profileSource.trim().take(120).ifBlank { "manual" },
         ))
         consentChanges.forEach { (channel, previous, granted) ->
+            val previousEventAt = query("contact_consent_audit") {
+                it.text("customerId") == id && it.text("channel") == channel
+            }.maxOfOrNull { it.long("createdAt") }
+            val eventAt = ConsentAuditPolicy.nextTimestamp(System.currentTimeMillis(), previousEventAt)
             if (granted) {
                 // A new evidenced grant clears only this channel's prior STOP suppression.
                 // A global do-not-contact record remains effective.
@@ -566,7 +574,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
                 "actor" to c.consentActor.trim().ifBlank { "local-device-user" }.take(120),
                 "source" to c.consentSource.trim().take(120),
                 "evidence" to c.consentEvidence.trim().take(2000),
-                "createdAt" to System.currentTimeMillis(),
+                "createdAt" to eventAt,
             ))
         }
         id
@@ -749,11 +757,16 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             if (optedOut) {
                 suppressChannel(phone, "sms")
                 save("customers", customer.id.orEmpty(), mapOf("smsContactConsent" to false, "updatedAt" to System.currentTimeMillis()))
+                val customerId = customer.id.orEmpty()
+                val previousEventAt = query("contact_consent_audit") {
+                    it.text("customerId") == customerId && it.text("channel") == "sms"
+                }.maxOfOrNull { it.long("createdAt") }
                 save("contact_consent_audit", UUID.randomUUID().toString(), mapOf(
-                    "customerId" to customer.id.orEmpty(), "phone" to phone, "channel" to "sms",
+                    "customerId" to customerId, "phone" to phone, "channel" to "sms",
                     "granted" to false, "previousGranted" to customer.smsContactConsent,
                     "actor" to "customer", "source" to "incoming_sms_stop_keyword",
-                    "evidence" to body.take(500), "createdAt" to System.currentTimeMillis(),
+                    "evidence" to body.take(500),
+                    "createdAt" to ConsentAuditPolicy.nextTimestamp(System.currentTimeMillis(), previousEventAt),
                 ))
                 query("sms_schedules") { it.text("phone") == phone && it.text("status") in listOf("queued", "pending", "running") }
                     .forEach { save("sms_schedules", it.id, mapOf("status" to "cancelled", "error" to "customer opted out via inbound SMS")) }
