@@ -151,3 +151,16 @@ internal class TelegramBotClient(
         }
     }
 }
+
+/**
+ * Single authorization gate for every Telegram update (messages and button callbacks alike).
+ * An update is accepted only when the configured administrator is the sender AND the conversation
+ * is that administrator's own private chat. Hiding buttons is not authorization; this is.
+ */
+internal object TelegramUpdateAuthorization {
+    fun isAuthorized(update: TelegramBotClient.Incoming, allowedUserId: Long): Boolean =
+        allowedUserId > 0L &&
+            update.privateChat &&
+            update.senderId == allowedUserId &&
+            update.chatId == allowedUserId
+}

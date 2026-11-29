@@ -324,7 +324,7 @@ class GatewayService : Service() {
                     for (update in updates) {
                         telegramUpdateOffset = maxOf(telegramUpdateOffset, update.updateId + 1L)
                         SettingsStore(this@GatewayService).saveTelegramUpdateOffset(telegramUpdateOffset)
-                        if (!update.privateChat || update.senderId != allowedUserId) continue
+                        if (!TelegramUpdateAuthorization.isAuthorized(update, allowedUserId)) continue
                         if (update.callbackQueryId != null) {
                             withContext(Dispatchers.IO) { runCatching { client.answerCallbackQuery(update.callbackQueryId) } }
                             val response = withContext(Dispatchers.IO) {
