@@ -505,7 +505,7 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
             Text(loadError, color = MaterialTheme.colorScheme.error)
             OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("إعادة المحاولة") }
         }
-        Card(Modifier.fillMaxWidth()) { { Column(Modifier.padding(13.dp)) {
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp)) {
             Text("المكالمات الحالية", style = MaterialTheme.typography.titleMedium)
             Text(health.calls.summary); Text(health.session ?: "لا توجد مكالمة نشطة")
         } }
