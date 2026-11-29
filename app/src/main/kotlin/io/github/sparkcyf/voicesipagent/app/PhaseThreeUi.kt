@@ -235,13 +235,25 @@ private fun SalesQuotesPage(rt: GatewayRuntime) {
             OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("الشروط والملاحظات") }, minLines = 2)
             Button(onClick = {
                 val days = validity.toIntOrNull()
-                if (phone.isBlank() || customerName.isBlank() || product.isBlank() || quantity.isBlank() || unitPrice.isBlank() || days == null) {
-                    notice = "أكمل بيانات العميل والمنتج والكمية والسعر وصلاحية العرض."
+                val validationError = when {
+                    phone.isBlank() || customerName.isBlank() || product.isBlank() ||
+                        quantity.isBlank() || unit.isBlank() || unitPrice.isBlank() || days == null ->
+                        "أكمل بيانات العميل والمنتج والكمية والوحدة والسعر وصلاحية العرض."
+                    !SalesQuotePolicy.isValidValidityDays(days) ->
+                        "صلاحية العرض يجب أن تكون بين يوم واحد و90 يوماً."
+                    !SalesQuotePolicy.isSupportedCurrency(currency) ->
+                        "العملة المحددة غير مدعومة."
+                    runCatching { SalesQuotePolicy.calculateAmounts(quantity, unitPrice) }.isFailure ->
+                        "تحقق من أن الكمية وسعر الوحدة أرقام موجبة وصحيحة."
+                    else -> null
+                }
+                if (validationError != null) {
+                    notice = validationError
                 } else {
                     rt.createSalesQuoteDraft(SalesQuoteDraft(
                         customerPhone = phone.trim(), customerName = customerName.trim(), company = company.trim(),
                         product = product.trim(), quantity = quantity.trim(), unit = unit.trim(),
-                        unitPrice = unitPrice.trim(), currency = currency, validityDays = days, notes = notes.trim(),
+                        unitPrice = unitPrice.trim(), currency = currency, validityDays = days!!, notes = notes.trim(),
                     )) { result ->
                         notice = result
                         if (result.startsWith("تم حفظ")) {
