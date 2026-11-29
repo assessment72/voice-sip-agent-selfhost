@@ -1264,7 +1264,7 @@ class GatewayRuntime private constructor(context: Context) {
     fun localDatabaseStatus(): String = "SQLite محلية متصلة؛ البيانات محفوظة داخل الهاتف"
     fun localDatabaseSummary(): String = runCatching {
         val db = firebaseStore.requireDatabase()
-        listOf("customers", "customer_memories", "customer_messages", "customer_sms_sequences", "customer_outreach_sequences", "customer_outreach_events", "outreach_templates", "contact_consent_audit", "call_summaries", "call_schedules", "sms_schedules", "campaigns", "campaign_customers", "sales_admin_leads", "schedule_reconciliation_audit")
+        listOf("customers", "customer_memories", "customer_messages", "customer_sms_sequences", "customer_outreach_sequences", "customer_outreach_events", "outreach_templates", "contact_consent_audit", "contact_channel_suppressions", "call_summaries", "call_schedules", "sms_schedules", "campaigns", "campaign_customers", "sales_admin_leads", "schedule_reconciliation_audit")
             .joinToString("\n") { "$it: ${db.count(it)}" }
     }.getOrElse { "تعذر قراءة قاعدة البيانات المحلية: ${it.javaClass.simpleName}" }
     fun automaticSchedulingReport(): String = runCatching {
