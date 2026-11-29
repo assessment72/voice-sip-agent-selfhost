@@ -593,6 +593,10 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             compareByDescending<LocalDocument> { it.long("createdAt") }.thenByDescending { it.id }
         ).take(limit.coerceIn(1, 500))
 
+    internal fun consentCenterSnapshot(): ConsentCenterSnapshot = ConsentCenterModel.build(
+        query("contact_suppressions"), query("contact_channel_suppressions"), query("contact_consent_audit"),
+    )
+
     fun contactConsentAuditReport(limit: Int = 50): String =
         listContactConsentAudit(limit).joinToString("\n") { event ->
             val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(event.long("createdAt")))

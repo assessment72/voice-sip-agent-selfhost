@@ -1640,6 +1640,7 @@ class GatewayRuntime private constructor(context: Context) {
         "⚠️ مهام تحتاج مراجعة بشرية (${items.size} معروضة):\n\n$lines\n\nهذه القائمة للعرض فقط. لا تُعاد أي مهمة تلقائياً عند عودة الاتصال."
     }.getOrElse { "تعذر قراءة مهام المصالحة: ${it.javaClass.simpleName}" }
     fun salesAdminLeadsReport(): String = runCatching { customers.salesAdminLeadsReport() }.getOrElse { "تعذر تحميل طلبات الإدارة: ${it.javaClass.simpleName}" }
+    internal fun consentCenterSnapshot(): ConsentCenterSnapshot = customers.consentCenterSnapshot()
     fun contactConsentAuditReport(): String = runCatching { customers.contactConsentAuditReport() }
         .getOrElse { "تعذر تحميل سجل الموافقات: ${it.javaClass.simpleName}" }
     fun listCallSchedules(callback: (String) -> Unit) = worker.execute { callback(runCatching { customers.listSchedules().joinToString("\n") { "${it.id} | ${it.phone} | ${ScheduleCommandParser.displayTime(it.runAt)} | ${it.status} | التكرار: ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)} | ${ScheduleCommandParser.compactScheduleText(it.note)}" } }.getOrElse { "خطأ قراءة الجدولة: ${it.message ?: it.javaClass.simpleName}" }.ifBlank { "لا توجد مواعيد" }) }

@@ -15,7 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, SETTINGS }
+internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, CONSENT, SETTINGS }
 
 @Composable
 internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
@@ -29,6 +29,7 @@ internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Un
                 PhaseOnePage.QUOTES to t("Котировки", "Quotes")),
             listOf(PhaseOnePage.TELEGRAM to "Telegram", PhaseOnePage.REPORTS to t("التقارير", "Reports"),
                 PhaseOnePage.BACKUP to t("النسخ الاحتياطي", "Backup"), PhaseOnePage.DIAGNOSTICS to t("التشخيص", "Diagnostics")),
+            listOf(PhaseOnePage.CONSENT to t("الموافقات", "Consent")),
         ).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 row.forEach { (p, label) ->
@@ -51,6 +52,7 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
         PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES -> PhaseTwoContent(rt, page)
         PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES -> PhaseThreeContent(rt, page)
         PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS -> PhaseFourContent(rt, page)
+        PhaseOnePage.CONSENT -> ConsentCenterPage(rt)
         PhaseOnePage.SETTINGS -> Unit
     }
 }
