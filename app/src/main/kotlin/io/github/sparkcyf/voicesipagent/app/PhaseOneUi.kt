@@ -200,6 +200,7 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
                 Info("الاستهلاك الشهري", c.monthlyConsumption); Info("موعد التوريد المتوقع", c.expectedSupplyAt)
                 Info("مصدر بيانات الملف", c.profileSource); Info("آخر تحديث", java.text.DateFormat.getDateTimeInstance().format(java.util.Date(c.updatedAt)))
                 Info("البريد الشخصي", c.personalEmail); Info("البريد المهني", c.workEmail)
+                Info("موافقات التواصل", "SMS: ${if (c.smsContactConsent) "موافق" else "غير موافق"} | البريد: ${if (c.emailContactConsent) "موافق" else "غير موافق"} | WhatsApp: ${if (c.whatsappContactConsent) "موافق" else "غير موافق"}")
                 Info("المجموعات", c.groups.joinToString("، ")); Info("الملاحظات", c.notes)
                 Info("تعليمات Gemini", c.instructions)
             } }
@@ -243,6 +244,8 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
     var smsConsent by remember(initial) { mutableStateOf(initial?.smsContactConsent ?: false) }
     var emailConsent by remember(initial) { mutableStateOf(initial?.emailContactConsent ?: false) }
     var whatsappConsent by remember(initial) { mutableStateOf(initial?.whatsappContactConsent ?: false) }
+    var consentSource by remember(initial) { mutableStateOf("") }
+    var consentEvidence by remember(initial) { mutableStateOf("") }
     var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
     var instructions by remember(initial) { mutableStateOf(initial?.instructions.orEmpty()) }
     var activity by remember(initial) { mutableStateOf(initial?.activity.orEmpty()) }
@@ -269,18 +272,28 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = smsConsent, onCheckedChange = { smsConsent = it }); Text("موافقة صريحة على رسائل SMS التسويقية") }
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = emailConsent, onCheckedChange = { emailConsent = it }); Text("موافقة على البريد التسويقي") }
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = whatsappConsent, onCheckedChange = { whatsappConsent = it }); Text("موافقة على رسائل WhatsApp التسويقية") }
+            OutlinedTextField(consentSource, { consentSource = it }, label = { Text("مصدر تغيير الموافقة (مثلاً: نموذج ورقي / طلب العميل)") })
+            OutlinedTextField(consentEvidence, { consentEvidence = it }, label = { Text("دليل الموافقة أو سبب الإلغاء") })
             OutlinedTextField(notes, { notes = it }, label = { Text("ملاحظات") })
             OutlinedTextField(instructions, { instructions = it }, label = { Text("تعليمات المساعد") })
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         } },
         confirmButton = { TextButton(onClick = {
+            val changedConsent = if (initial == null) (smsConsent || emailConsent || whatsappConsent) else
+                smsConsent != initial.smsContactConsent || emailConsent != initial.emailContactConsent || whatsappConsent != initial.whatsappContactConsent
+            val grantingConsent = (smsConsent && initial?.smsContactConsent != true) ||
+                (emailConsent && initial?.emailContactConsent != true) ||
+                (whatsappConsent && initial?.whatsappContactConsent != true)
             if (name.isBlank() || phone.isBlank()) error = "الاسم ورقم الهاتف مطلوبان"
+            else if (changedConsent && consentSource.isBlank()) error = "حدد مصدر تغيير الموافقة لتوثيقها"
+            else if (grantingConsent && consentEvidence.isBlank()) error = "أرفق دليلاً قبل منح الموافقة"
             else save(VoicxCustomer(id = initial?.id, name = name.trim(), phone = phone.trim(), company = company.trim(),
                 role = role.trim(), personalEmail = personalEmail.trim(), workEmail = email.trim(),
                 phoneHasWhatsApp = initial?.phoneHasWhatsApp ?: false,
                 emailContactConsent = emailConsent,
                 whatsappContactConsent = whatsappConsent,
-                smsContactConsent = smsConsent,
+                smsContactConsent = smsConsent, consentSource = consentSource.trim(),
+                consentEvidence = consentEvidence.trim(), consentActor = "local-device-user",
                 notes = notes.trim(), instructions = instructions.trim(), groups = initial?.groups.orEmpty(),
                 createdAt = initial?.createdAt ?: System.currentTimeMillis(), contactFieldsProvided = true,
                 activity = activity.trim(), location = location.trim(), fuelNeed = fuelNeed.trim(),
