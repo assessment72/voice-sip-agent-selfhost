@@ -41,6 +41,13 @@ class VoicxCustomerContactPolicyTest {
         assertEquals(true, ConsentAuditPolicy.validChange(granting = false, source = "customer STOP request", evidence = "STOP"))
     }
 
+    @Test fun consentAuditTimestampsAlwaysAdvanceWhenEventsShareAMillisecond() {
+        assertEquals(100L, ConsentAuditPolicy.nextTimestamp(100L, null))
+        assertEquals(101L, ConsentAuditPolicy.nextTimestamp(100L, 100L))
+        assertEquals(108L, ConsentAuditPolicy.nextTimestamp(105L, 107L))
+        assertEquals(1L, ConsentAuditPolicy.nextTimestamp(0L, null))
+    }
+
     @Test fun channelOptOutDoesNotBecomeGlobalAndGlobalOptOutBlocksEveryChannel() {
         assertEquals("730501035:sms", ContactChannelSuppressionPolicy.key("730501035", "sms"))
         assertEquals(true, ContactChannelSuppressionPolicy.isBlocked(globalOptOut = false, channelOptOut = true))
