@@ -240,6 +240,9 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
     var role by remember(initial) { mutableStateOf(initial?.role.orEmpty()) }
     var personalEmail by remember(initial) { mutableStateOf(initial?.personalEmail.orEmpty()) }
     var email by remember(initial) { mutableStateOf(initial?.workEmail.orEmpty()) }
+    var smsConsent by remember(initial) { mutableStateOf(initial?.smsContactConsent ?: false) }
+    var emailConsent by remember(initial) { mutableStateOf(initial?.emailContactConsent ?: false) }
+    var whatsappConsent by remember(initial) { mutableStateOf(initial?.whatsappContactConsent ?: false) }
     var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
     var instructions by remember(initial) { mutableStateOf(initial?.instructions.orEmpty()) }
     var activity by remember(initial) { mutableStateOf(initial?.activity.orEmpty()) }
@@ -263,6 +266,9 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
             OutlinedTextField(expectedSupplyAt, { expectedSupplyAt = it }, label = { Text("موعد التوريد المتوقع") })
             OutlinedTextField(personalEmail, { personalEmail = it }, label = { Text("البريد الشخصي") })
             OutlinedTextField(email, { email = it }, label = { Text("البريد المهني") })
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = smsConsent, onCheckedChange = { smsConsent = it }); Text("موافقة صريحة على رسائل SMS التسويقية") }
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = emailConsent, onCheckedChange = { emailConsent = it }); Text("موافقة على البريد التسويقي") }
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = whatsappConsent, onCheckedChange = { whatsappConsent = it }); Text("موافقة على رسائل WhatsApp التسويقية") }
             OutlinedTextField(notes, { notes = it }, label = { Text("ملاحظات") })
             OutlinedTextField(instructions, { instructions = it }, label = { Text("تعليمات المساعد") })
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
@@ -272,8 +278,9 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
             else save(VoicxCustomer(id = initial?.id, name = name.trim(), phone = phone.trim(), company = company.trim(),
                 role = role.trim(), personalEmail = personalEmail.trim(), workEmail = email.trim(),
                 phoneHasWhatsApp = initial?.phoneHasWhatsApp ?: false,
-                emailContactConsent = initial?.emailContactConsent ?: false,
-                whatsappContactConsent = initial?.whatsappContactConsent ?: false,
+                emailContactConsent = emailConsent,
+                whatsappContactConsent = whatsappConsent,
+                smsContactConsent = smsConsent,
                 notes = notes.trim(), instructions = instructions.trim(), groups = initial?.groups.orEmpty(),
                 createdAt = initial?.createdAt ?: System.currentTimeMillis(), contactFieldsProvided = true,
                 activity = activity.trim(), location = location.trim(), fuelNeed = fuelNeed.trim(),
