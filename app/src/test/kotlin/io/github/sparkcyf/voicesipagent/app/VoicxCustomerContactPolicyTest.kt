@@ -26,11 +26,19 @@ class VoicxCustomerContactPolicyTest {
 
     @Test fun smsMarketingRequiresExplicitConsentAndNoSuppression() {
         val customer = VoicxCustomer(phone = "+967730501035", name = "Example")
-        assertFalse(CustomerSmsConsentPolicy.canSend(customer, optedOut = false, campaignBlocked = false))
-        assertFalse(CustomerSmsConsentPolicy.canSend(null, optedOut = false, campaignBlocked = false))
-        assertFalse(CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), optedOut = true, campaignBlocked = false))
-        assertFalse(CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), optedOut = false, campaignBlocked = true))
-        assertEquals(true, CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), optedOut = false, campaignBlocked = false))
+        assertFalse(CustomerSmsConsentPolicy.canSend(customer, hasRecordedConsent = false, optedOut = false, campaignBlocked = false))
+        assertFalse(CustomerSmsConsentPolicy.canSend(null, hasRecordedConsent = true, optedOut = false, campaignBlocked = false))
+        assertFalse(CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), hasRecordedConsent = false, optedOut = false, campaignBlocked = false))
+        assertFalse(CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), hasRecordedConsent = true, optedOut = true, campaignBlocked = false))
+        assertFalse(CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), hasRecordedConsent = true, optedOut = false, campaignBlocked = true))
+        assertEquals(true, CustomerSmsConsentPolicy.canSend(customer.copy(smsContactConsent = true), hasRecordedConsent = true, optedOut = false, campaignBlocked = false))
+    }
+
+    @Test fun consentAuditRequiresSourceAndEvidenceForNewGrants() {
+        assertFalse(ConsentAuditPolicy.validChange(granting = true, source = "", evidence = "form"))
+        assertFalse(ConsentAuditPolicy.validChange(granting = true, source = "paper form", evidence = ""))
+        assertEquals(true, ConsentAuditPolicy.validChange(granting = true, source = "paper form", evidence = "signed form #17"))
+        assertEquals(true, ConsentAuditPolicy.validChange(granting = false, source = "customer STOP request", evidence = "STOP"))
     }
 
     @Test fun legacyCustomerDocumentsDecodeMissingConsentAsFalse() {
