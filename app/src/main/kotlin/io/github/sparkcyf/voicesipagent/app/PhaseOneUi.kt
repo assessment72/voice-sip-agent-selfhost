@@ -27,7 +27,7 @@ private fun navLabel(ru: String, en: String, ar: String) = when (currentUiLang) 
 
 internal val PHASE_ONE_NAVIGATION_GROUPS = listOf(
     listOf(PhaseOnePage.HOME, PhaseOnePage.CUSTOMERS, PhaseOnePage.CALLS, PhaseOnePage.SETTINGS),
-    listOf(PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES),
+    listOf(PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES, PhaseOnePage.OUTREACH),
     listOf(PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES),
     listOf(PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS, PhaseOnePage.CONSENT),
 )
@@ -56,6 +56,7 @@ private fun navPageLabel(page: PhaseOnePage): String = when (page) {
     PhaseOnePage.BACKUP -> navLabel("Резервные копии", "Backup", "النسخ الاحتياطي")
     PhaseOnePage.DIAGNOSTICS -> navLabel("Диагностика", "Diagnostics", "التشخيص")
     PhaseOnePage.CONSENT -> navLabel("Согласия", "Consent", "الموافقات")
+    PhaseOnePage.OUTREACH -> navLabel("Автоматические сообщения", "Outreach", "التواصل التلقائي")
     PhaseOnePage.DETAIL -> ""
 }
 
