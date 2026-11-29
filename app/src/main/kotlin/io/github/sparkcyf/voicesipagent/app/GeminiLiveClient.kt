@@ -27,6 +27,11 @@ internal class GeminiLiveClient(
 ) {
     private val http = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        // The default 10 s write timeout turns a short cellular stall into a fatal
+        // SocketTimeoutException that ends the call; tolerate longer stalls and use
+        // WebSocket pings so a genuinely dead connection is still detected.
+        .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
         .build()
     private val setupTimer = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "GeminiLiveSetupTimeout").apply { isDaemon = true }
@@ -49,25 +54,7 @@ internal class GeminiLiveClient(
                         onClosed("Gemini setup timeout: setupQueued=$setupQueued, no setupComplete received within 20 seconds")
                     }
                 }, 20, TimeUnit.SECONDS)
-                val setup = JSONObject()
-                    .put("setup", JSONObject()
-                        .put("model", "models/$model")
-                        .put("generationConfig", JSONObject()
-                            .put("responseModalities", org.json.JSONArray().put("AUDIO")))
-                        // Hybrid VAD: Gemini detects speech start and barge-in, while the app's
-                        // local VAD sends audioStreamEnd for low-latency turn finalization.
-                        // audioStreamEnd is valid with automatic activity detection enabled.
-                        .put("realtimeInputConfig", JSONObject()
-                            .put("automaticActivityDetection", JSONObject()
-                                .put("disabled", false)
-                                .put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
-                                .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
-                                .put("prefixPaddingMs", 80)
-                                .put("silenceDurationMs", 700)))
-                        .put("systemInstruction", JSONObject().put("parts", org.json.JSONArray()
-                            .put(JSONObject().put("text", instructions))))
-                        .put("inputAudioTranscription", JSONObject())
-                        .put("outputAudioTranscription", JSONObject()))
+                val setup = buildSetup(model, instructions)
                 setupQueued = webSocket.send(setup.toString())
                 AppLog.i("Gemini Live setup queued=$setupQueued")
                 if (!setupQueued) onClosed("Gemini setup could not be queued on WebSocket")
@@ -214,5 +201,33 @@ internal class GeminiLiveClient(
         socket = null
         http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll()
+    }
+
+    internal companion object {
+        const val WRITE_TIMEOUT_SECONDS = 30L
+        const val PING_INTERVAL_SECONDS = 20L
+
+        /**
+         * Telephone audio is narrowband and quiet. START_SENSITIVITY_LOW made Gemini miss the start
+         * of the caller's speech, so the caller was neither heard nor answered after the greeting.
+         * Start detection is therefore HIGH; turn ends are still finalized by the app's local VAD
+         * via audioStreamEnd, with END sensitivity left LOW to avoid cutting the caller off.
+         */
+        fun buildSetup(model: String, instructions: String): JSONObject = JSONObject()
+            .put("setup", JSONObject()
+                .put("model", "models/$model")
+                .put("generationConfig", JSONObject()
+                    .put("responseModalities", org.json.JSONArray().put("AUDIO")))
+                .put("realtimeInputConfig", JSONObject()
+                    .put("automaticActivityDetection", JSONObject()
+                        .put("disabled", false)
+                        .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                        .put("prefixPaddingMs", 120)
+                        .put("silenceDurationMs", 700)))
+                .put("systemInstruction", JSONObject().put("parts", org.json.JSONArray()
+                    .put(JSONObject().put("text", instructions))))
+                .put("inputAudioTranscription", JSONObject())
+                .put("outputAudioTranscription", JSONObject()))
     }
 }

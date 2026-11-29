@@ -1,0 +1,29 @@
+package io.github.sparkcyf.voicesipagent.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeminiLiveSetupTest {
+    private val setup = GeminiLiveClient.buildSetup("gemini-test-model", "be brief").getJSONObject("setup")
+    private val vad = setup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
+
+    @Test fun narrowbandCallerSpeechStartIsDetectedWithHighSensitivity() {
+        assertEquals("START_SENSITIVITY_HIGH", vad.getString("startOfSpeechSensitivity"))
+        assertEquals("END_SENSITIVITY_LOW", vad.getString("endOfSpeechSensitivity"))
+        assertFalse(vad.getBoolean("disabled"))
+    }
+
+    @Test fun setupKeepsModelTranscriptionAndInstructions() {
+        assertEquals("models/gemini-test-model", setup.getString("model"))
+        assertTrue(setup.has("inputAudioTranscription"))
+        assertTrue(setup.has("outputAudioTranscription"))
+        assertEquals("be brief", setup.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text"))
+    }
+
+    @Test fun transportToleratesShortStallsButStillPings() {
+        assertTrue(GeminiLiveClient.WRITE_TIMEOUT_SECONDS >= 30L)
+        assertTrue(GeminiLiveClient.PING_INTERVAL_SECONDS in 5L..30L)
+    }
+}
