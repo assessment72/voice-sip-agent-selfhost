@@ -92,6 +92,15 @@ internal object ConsentAuditPolicy {
         source.isNotBlank() && (!granting || evidence.isNotBlank())
 }
 
+internal object ContactChannelSuppressionPolicy {
+    private val channels = setOf("sms", "email", "whatsapp")
+    fun key(normalizedPhone: String, channel: String): String {
+        require(normalizedPhone.isNotBlank() && channel in channels)
+        return "$normalizedPhone:$channel"
+    }
+    fun isBlocked(globalOptOut: Boolean, channelOptOut: Boolean): Boolean = globalOptOut || channelOptOut
+}
+
 internal object CustomerContactPolicy {
     private val basicEmailPattern = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
@@ -1211,8 +1220,10 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
     fun isChannelOptedOut(phone: String, channel: String): Boolean {
         if (channel !in setOf("sms", "email", "whatsapp")) return true
         val normalized = runCatching { PhoneNumberNormalizer.normalizeYemen(phone) }.getOrNull() ?: return true
-        return isPhoneOptedOut(normalized) ||
-            read("contact_channel_suppressions", "$normalized:$channel")?.text("reason") == "opted_out"
+        val globalOptOut = isPhoneOptedOut(normalized)
+        val channelOptOut = read("contact_channel_suppressions", ContactChannelSuppressionPolicy.key(normalized, channel))
+            ?.text("reason") == "opted_out"
+        return ContactChannelSuppressionPolicy.isBlocked(globalOptOut, channelOptOut)
     }
 
     private fun suppressChannel(phone: String, channel: String) {
