@@ -31,7 +31,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val MAX_OUTPUT_QUEUE_FRAMES = 75 // about 1.5 s at the narrowband 20 ms clock
+private const val MAX_OUTPUT_QUEUE_FRAMES = 45 // about 900 ms at the narrowband 20 ms clock
 
 /** Text-only Gemini helper for customer marketing SMS. Separate from the configured Live audio model. */
 internal class GeminiSmsWriter(private val apiKey: () -> String) {
@@ -752,7 +752,8 @@ ${context.salesInfo}
 
         private inner class AiPort : MediaPort {
             // Gemini may deliver spoken output in bursts faster than the 20 ms cellular clock.
-            // Keep this deliberately short: stale speech is worse than a tiny gap on a live call.
+            // Keep a bounded sub-second queue and discard stale bursts as a group, rather than
+            // dropping one frame at a time and allowing the call to remain permanently delayed.
             private val output = ArrayBlockingQueue<ShortArray>(MAX_OUTPUT_QUEUE_FRAMES)
             private val outputBuffer = GeminiPcmOutputBuffer(PcmFormat.NARROWBAND.frameSamples)
             private val frameSamples = PcmFormat.NARROWBAND.frameSamples
@@ -864,11 +865,16 @@ ${context.salesInfo}
                 outputAudioBytes += bytes24k.size
                 for (frame in outputBuffer.append(bytes24k)) {
                     if (firstOutputQueuedAt == null) firstOutputQueuedAt = SystemClock.elapsedRealtime()
-                    if (!output.offer(frame)) {
-                        val removed = output.poll()
-                        val added = output.offer(frame)
-                        outputDroppedFrames += (if (removed == null) 0 else 1) + (if (added) 0 else 1)
+                    if (output.remainingCapacity() == 0) {
+                        // The queued burst is now stale. Keep at most the frame currently being
+                        // played, clear the waiting backlog, and continue from the newest audio.
+                        val removed = output.size
+                        output.clear()
+                        playbackNextFrame = null
+                        outputDroppedFrames += removed
+                        AppLog.w("Gemini playback queue reset after reaching ${MAX_OUTPUT_QUEUE_FRAMES} frames; dropped=$removed")
                     }
+                    if (!output.offer(frame)) outputDroppedFrames++
                     outputQueuePeak = maxOf(outputQueuePeak, output.size)
                 }
             }
