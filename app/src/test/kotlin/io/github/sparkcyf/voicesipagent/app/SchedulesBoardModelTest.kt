@@ -67,4 +67,14 @@ class SchedulesBoardModelTest {
         assertEquals("أسبوعي", SchedulesBoardModel.recurrenceLabel("weekly"))
         assertEquals("مرة واحدة", SchedulesBoardModel.recurrenceLabel(""))
     }
+
+    @Test fun defaultFilterHidesFinishedAppointments() {
+        val items = SchedulesBoardModel.build(
+            listOf(
+                CallSchedule(id = "a", customerId = "", phone = "+967777000001", runAt = ms(31, 9)),
+                CallSchedule(id = "d", customerId = "", phone = "+967777000001", runAt = ms(25, 9), status = "completed"),
+            ), emptyList(), emptyList(), now, zone)
+        assertEquals(listOf("a"), SchedulesBoardModel.filter(items, null).map { it.id })
+        assertEquals(listOf("d"), SchedulesBoardModel.filter(items, ScheduleBucket.DONE).map { it.id })
+    }
 }

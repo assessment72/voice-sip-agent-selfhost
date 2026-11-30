@@ -50,6 +50,7 @@ internal data class ScheduleItem(
 }
 
 internal object SchedulesBoardModel {
+    const val PAGE_SIZE = 20
     private val ACTIVE = setOf("pending", "queued", "running")
 
     fun statusLabel(status: String) = when (status) {
@@ -96,6 +97,10 @@ internal object SchedulesBoardModel {
         )
     }
 
+    /** [bucket] null means all active appointments (everything except finished ones). */
+    fun filter(items: List<ScheduleItem>, bucket: ScheduleBucket?): List<ScheduleItem> =
+        items.filter { if (bucket == null) it.bucket != ScheduleBucket.DONE else it.bucket == bucket }
+
     fun counts(items: List<ScheduleItem>): Map<ScheduleBucket, Int> =
         ScheduleBucket.values().associateWith { b -> items.count { it.bucket == b } }
 }
@@ -108,6 +113,7 @@ internal fun SchedulesBoard(rt: GatewayRuntime, refreshKey: Int, onMessage: (Str
     var error by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf<ScheduleBucket?>(null) }
     var pendingCancel by remember { mutableStateOf<ScheduleItem?>(null) }
+    var limit by remember(filter) { mutableIntStateOf(SchedulesBoardModel.PAGE_SIZE) }
     LaunchedEffect(rt, refresh, refreshKey) {
         loading = true
         val result = withContext(Dispatchers.IO) { runCatching { rt.scheduleBoard() } }
@@ -116,10 +122,12 @@ internal fun SchedulesBoard(rt: GatewayRuntime, refreshKey: Int, onMessage: (Str
         loading = false
     }
     val counts = SchedulesBoardModel.counts(items)
-    val visible = items.filter { filter == null || it.bucket == filter }
+    // Default view shows only active appointments; finished ones live under their own chip so they do not bury the list.
+    val matching = SchedulesBoardModel.filter(items, filter)
+    val visible = matching.take(limit)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(selected = filter == null, onClick = { filter = null }, label = { Text("الكل (${items.size})") })
+            FilterChip(selected = filter == null, onClick = { filter = null }, label = { Text("النشطة (${items.count { it.bucket != ScheduleBucket.DONE }})") })
             ScheduleBucket.values().forEach { b ->
                 FilterChip(selected = filter == b, onClick = { filter = b }, label = { Text("${b.label} (${counts[b] ?: 0})") })
             }
@@ -127,7 +135,7 @@ internal fun SchedulesBoard(rt: GatewayRuntime, refreshKey: Int, onMessage: (Str
         OutlinedButton(onClick = { refresh++ }) { Text("تحديث القائمة") }
         if (loading) CircularProgressIndicator()
         else if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-        else if (visible.isEmpty()) Text("لا توجد بيانات")
+        else if (visible.isEmpty()) Text(if (items.isEmpty()) "لا توجد بيانات" else "لا توجد مواعيد في هذا التصنيف. المنتهية تظهر تحت «المنتهية».")
         else visible.forEach { item ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -138,6 +146,9 @@ internal fun SchedulesBoard(rt: GatewayRuntime, refreshKey: Int, onMessage: (Str
                     if (item.cancellable) TextButton(onClick = { pendingCancel = item }) { Text("إلغاء الموعد") }
                 }
             }
+        }
+        if (matching.size > visible.size) {
+            OutlinedButton(onClick = { limit += SchedulesBoardModel.PAGE_SIZE }) { Text("عرض المزيد (${matching.size - visible.size})") }
         }
     }
     pendingCancel?.let { item ->
