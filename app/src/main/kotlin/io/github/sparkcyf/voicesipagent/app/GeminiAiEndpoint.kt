@@ -4,6 +4,7 @@ import android.os.SystemClock
 import io.github.sparkcyf.voicesipagent.voice.AbstractCallLeg
 import io.github.sparkcyf.voicesipagent.voice.CallEndpoint
 import io.github.sparkcyf.voicesipagent.voice.CallLeg
+import io.github.sparkcyf.voicesipagent.voice.DiagnosticsMediaPort
 import io.github.sparkcyf.voicesipagent.voice.EndpointStatus
 import io.github.sparkcyf.voicesipagent.voice.EndpointStatusListener
 import io.github.sparkcyf.voicesipagent.voice.FrameClockListener
@@ -135,6 +136,12 @@ internal data class AiCallReport(
     val uplinkQueuePeakBytes: Long = 0,
     val uplinkBacklogDrops: Long = 0,
     val geminiSetupMs: Long? = null,
+    /** Counters observed at the privileged PCM socket, not inferred from playback. */
+    val simUplinkFrames: Long = 0,
+    val simUplinkPeak: Int = 0,
+    val simUplinkRms: Double? = null,
+    val simDownlinkFrames: Long = 0,
+    val simAudioRoute: String = "غير متاح",
 ) {
     fun telegramMessages(): List<String> {
         val summary = buildString {
@@ -148,6 +155,8 @@ internal data class AiCallReport(
         if (failureDetail.isNotBlank()) appendLine("تفصيل الاتصال: ${failureDetail.take(240)}")
         appendLine("التقاط وإرسال الصوت: ${inputFrames > 0} (${inputFrames} إطار قُبل من ${inputAttempts}؛ فشل الإرسال: ${inputSendFailures})")
         appendLine("استقبال صوت Gemini: ${outputFrames > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار مشغّل)")
+        appendLine("SIM uplink المقاس عند منفذ PCM: $simUplinkFrames إطار؛ الذروة $simUplinkPeak؛ RMS ${simUplinkRms?.let { "%.1f".format(it) } ?: "غير متاح"}")
+        appendLine("SIM downlink المقاس عند منفذ PCM: $simDownlinkFrames إطار؛ مسار الصوت: $simAudioRoute")
         appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء للطابور: ${outputQueuePeak}/1000")
         if (inputPeakDbfs != null && inputRmsDbfs != null) {
             appendLine("مستوى صوت العميل الداخل: ذروة ${"%.1f".format(inputPeakDbfs)} dBFS؛ RMS ${"%.1f".format(inputRmsDbfs)} dBFS؛ إطارات شبه صامتة: $inputSilentFrames من $inputMeasuredFrames")
@@ -240,6 +249,7 @@ internal class GeminiAiEndpoint(
             apiKey, model, speechRate, report, { if (active?.id == callId) active = null },
             { onHandoffRequested?.invoke() == true },
             { onHangupRequested?.invoke() },
+            { (directCellLeg?.media as? DiagnosticsMediaPort)?.diagnostics() },
         ).also { active = it }
     }
 
@@ -411,6 +421,7 @@ internal class GeminiAiEndpoint(
         private val onEnd: () -> Unit,
         private val requestHandoff: () -> Boolean,
         private val requestHangup: () -> Unit,
+        private val simDiagnostics: () -> io.github.sparkcyf.voicesipagent.voice.MediaDiagnostics?,
     ) : AbstractCallLeg(id, "gemini", LegDirection.OUTBOUND, remote, target) {
         companion object { private const val MAX_TRANSCRIPT_CHARS = 24_000 }
         private val port = AiPort()
@@ -701,6 +712,7 @@ ${context.salesInfo}
             transition(LegState.ENDED, cause)
             val turnStats = port.responseStats()
             val speechStats = port.speechStats()
+            val sim = simDiagnostics()
             report(AiCallReport(remote.number, context.name.ifBlank { remote.displayName }, context.role, context.company,
                 started, System.currentTimeMillis(), cause, port.inputFrames, port.outputFrames, inputText, outputText,
                 failureDetail, port.inputAttempts, port.inputSendFailures, port.outputAudioChunks, port.outputAudioBytes,
@@ -710,7 +722,10 @@ ${context.salesInfo}
                 completedTurns.get(), synchronized(transcriptLock) { conversationTranscript.toString() }, port.lastSpeechEndAt, port.firstInputSentAt, id,
                 inputPeakDbfs = port.inputMeter.peakDbfs(), inputRmsDbfs = port.inputMeter.rmsDbfs(),
                 inputSilentFrames = port.inputMeter.nearSilentFrames, inputMeasuredFrames = port.inputMeter.frames,
-                uplinkQueuePeakBytes = finalQueuePeak, uplinkBacklogDrops = finalBacklogDrops, geminiSetupMs = firstSetupMs))
+                uplinkQueuePeakBytes = finalQueuePeak, uplinkBacklogDrops = finalBacklogDrops, geminiSetupMs = firstSetupMs,
+                simUplinkFrames = sim?.framesOut ?: 0L, simUplinkPeak = sim?.peak ?: 0,
+                simUplinkRms = sim?.rms, simDownlinkFrames = sim?.framesIn ?: 0L,
+                simAudioRoute = if (sim != null) "privileged_pcm_socket" else "غير متاح"))
             onEnd()
         }
         private fun appendTranscript(speaker: String, text: String) {

@@ -3,7 +3,9 @@ package io.github.sparkcyf.voicesipagent.privileged
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
+import io.github.sparkcyf.voicesipagent.voice.DiagnosticsMediaPort
 import io.github.sparkcyf.voicesipagent.voice.FrameClockListener
+import io.github.sparkcyf.voicesipagent.voice.MediaDiagnostics
 import io.github.sparkcyf.voicesipagent.voice.MediaPort
 import io.github.sparkcyf.voicesipagent.voice.PcmFormat
 import java.io.Closeable
@@ -19,7 +21,7 @@ class PcmSocketPort(
     private val pfd: ParcelFileDescriptor,
     override val format: PcmFormat,
     private val onClosed: (String) -> Unit,
-) : MediaPort, Closeable {
+) : MediaPort, DiagnosticsMediaPort, Closeable {
     private val fd = pfd.fileDescriptor
     private val queue = ArrayBlockingQueue<ShortArray>(8)
     @Volatile private var listener: FrameClockListener? = null
@@ -30,6 +32,9 @@ class PcmSocketPort(
     @Volatile var framesOut = 0L; private set
     @Volatile var framesDropped = 0L; private set
     @Volatile var queuePeak = 0; private set
+    @Volatile private var peak = 0
+    private var sumSquares = 0.0
+    private var samples = 0L
 
     private val reader = Thread(::readLoop, "pcm-socket-rx").apply {
         priority = Thread.MAX_PRIORITY
@@ -54,11 +59,30 @@ class PcmSocketPort(
             try {
                 check(Os.write(fd, writeBuf, 0, writeBuf.size) == writeBuf.size) { "short PCM packet write" }
                 framesOut++
+                measure(frame)
             } catch (e: Exception) {
                 closeWith("write: ${e.message}")
             }
         }
     }
+
+    @Synchronized private fun measure(frame: ShortArray) {
+        for (sample in frame) {
+            val value = sample.toInt()
+            peak = maxOf(peak, kotlin.math.abs(value))
+            sumSquares += value.toDouble() * value
+        }
+        samples += frame.size
+    }
+
+    @Synchronized override fun diagnostics(): MediaDiagnostics = MediaDiagnostics(
+        framesIn = framesIn,
+        framesOut = framesOut,
+        framesDropped = framesDropped,
+        queuePeak = queuePeak,
+        peak = peak,
+        rms = if (samples == 0L) null else kotlin.math.sqrt(sumSquares / samples),
+    )
 
     private fun readLoop() {
         // One extra byte detects oversized packets instead of silently truncating them.

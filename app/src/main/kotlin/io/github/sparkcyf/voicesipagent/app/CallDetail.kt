@@ -63,6 +63,12 @@ internal object CallDetailModel {
             CallDetailLine("إطارات شبه صامتة", if (measured > 0) "$silent من $measured" else NA),
             CallDetailLine("ذروة طابور الرفع", if (d.long("uplinkQueuePeakBytes") > 0) "${d.long("uplinkQueuePeakBytes")} بايت" else NA),
             CallDetailLine("إطارات أُسقطت لتراكم الرفع", if (measured > 0 || d.long("uplinkQueuePeakBytes") > 0) d.long("uplinkBacklogDrops").toString() else NA),
+            CallDetailLine("Gemini: مستلمة / مفكوكة / مشغلة", listOf(
+                d.long("gemini_audio_received_frames"), d.long("gemini_audio_decoded_frames"), d.long("gemini_audio_played_frames")
+            ).joinToString(" / ").takeIf { it != "0 / 0 / 0" } ?: NA),
+            CallDetailLine("SIM uplink: إطارات وصلت للمنفذ", d.long("sim_uplink_frames").takeIf { it > 0 }?.toString() ?: NA),
+            CallDetailLine("SIM uplink: الذروة / RMS", if (d.long("sim_uplink_frames") > 0) "${d.long("sim_uplink_peak")} / ${d.data.optDouble("sim_uplink_rms", Double.NaN).let { if (it.isNaN()) NA else String.format(java.util.Locale.US, "%.1f", it) }}" else NA),
+            CallDetailLine("مسار الصوت", d.text("audio_route_device").ifBlank { NA }),
         )
         val findings = buildList {
             if (measured > 0 && silent.toDouble() / measured >= SILENT_SHARE)
