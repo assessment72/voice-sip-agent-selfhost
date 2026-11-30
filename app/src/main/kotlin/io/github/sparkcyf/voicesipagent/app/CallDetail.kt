@@ -1,0 +1,103 @@
+package io.github.sparkcyf.voicesipagent.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+
+internal data class CallDetailLine(val label: String, val value: String)
+
+internal data class CallDetail(
+    val title: String,
+    val lines: List<CallDetailLine>,
+    val findings: List<String>,
+    val transcript: String,
+)
+
+/** Builds the call-detail view from a stored call summary. Absent measurements are shown as «غير متاح», never as zero. */
+internal object CallDetailModel {
+    const val NA = "غير متاح"
+    private const val SLOW_RESPONSE_MS = 5_000L
+    private const val SLOW_SETUP_MS = 3_000L
+    private const val SILENT_SHARE = 0.9
+
+    private fun ms(value: Long) = if (value > 0) "${value} ms" else NA
+    private fun time(value: Long) = if (value > 0) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(value)) else NA
+
+    fun build(d: LocalDocument): CallDetail {
+        val started = d.long("startedAt")
+        val ended = d.long("endedAt")
+        val durationSec = if (started > 0 && ended > started) (ended - started) / 1000 else 0L
+        val firstOut = d.long("firstOutputAt")
+        val lastSpeechEnd = d.long("lastSpeechEndAt")
+        val measured = d.long("inputMeasuredFrames")
+        val silent = d.long("inputSilentFrames")
+        val peak = if (d.data.has("inputPeakDbfs")) d.data.optDouble("inputPeakDbfs", Double.NaN) else Double.NaN
+        val rms = if (d.data.has("inputRmsDbfs")) d.data.optDouble("inputRmsDbfs", Double.NaN) else Double.NaN
+        fun db(v: Double) = if (v.isNaN()) NA else String.format(java.util.Locale.US, "%.1f dBFS", v)
+        val lines = listOf(
+            CallDetailLine("الاسم", d.text("name").ifBlank { NA }),
+            CallDetailLine("الهاتف", d.text("phone").ifBlank { NA }),
+            CallDetailLine("الاتجاه", d.text("direction").ifBlank { NA }),
+            CallDetailLine("النتيجة", d.text("cause").ifBlank { NA }),
+            CallDetailLine("بدأت", time(started)),
+            CallDetailLine("المدة", if (durationSec > 0) "$durationSec ثانية" else NA),
+            CallDetailLine("جولات الحوار", if (d.int("turnCount") > 0) d.int("turnCount").toString() else NA),
+            CallDetailLine("متوسط زمن الرد", ms(d.long("averageTurnResponseMs"))),
+            CallDetailLine("آخر زمن رد", ms(d.long("lastTurnResponseMs"))),
+            CallDetailLine("زمن جاهزية Gemini", ms(d.long("geminiSetupMs"))),
+            CallDetailLine("أول صوت من Gemini بعد انتهاء كلام العميل", if (firstOut > 0 && lastSpeechEnd > 0 && firstOut >= lastSpeechEnd) "${firstOut - lastSpeechEnd} ms" else NA),
+            CallDetailLine("إطارات الصوت المرسلة", if (d.long("inputFrames") > 0) d.long("inputFrames").toString() else NA),
+            CallDetailLine("إخفاقات الإرسال", if (d.long("inputAttempts") > 0) d.long("inputSendFailures").toString() else NA),
+            CallDetailLine("ذروة مستوى الصوت الوارد", db(peak)),
+            CallDetailLine("متوسط مستوى الصوت الوارد (RMS)", db(rms)),
+            CallDetailLine("إطارات شبه صامتة", if (measured > 0) "$silent من $measured" else NA),
+            CallDetailLine("ذروة طابور الرفع", if (d.long("uplinkQueuePeakBytes") > 0) "${d.long("uplinkQueuePeakBytes")} بايت" else NA),
+            CallDetailLine("إطارات أُسقطت لتراكم الرفع", if (measured > 0 || d.long("uplinkQueuePeakBytes") > 0) d.long("uplinkBacklogDrops").toString() else NA),
+        )
+        val findings = buildList {
+            if (measured > 0 && silent.toDouble() / measured >= SILENT_SHARE)
+                add("الصوت الوارد من العميل شبه صامت تقريباً طوال المكالمة؛ المشكلة غالباً في التقاط الصوت من الخط وليس في Gemini.")
+            if (d.long("uplinkBacklogDrops") > 0)
+                add("تراكم في رفع الصوت إلى Gemini وأُسقطت إطارات؛ الشبكة أبطأ من تدفق الصوت.")
+            if (d.long("inputSendFailures") > 0)
+                add("فشل إرسال بعض إطارات الصوت إلى Gemini (${d.long("inputSendFailures")}).")
+            if (d.long("geminiSetupMs") >= SLOW_SETUP_MS)
+                add("تأخر اتصال Gemini عند البدء (${d.long("geminiSetupMs")} ms).")
+            if (d.long("averageTurnResponseMs") >= SLOW_RESPONSE_MS)
+                add("متوسط زمن الرد مرتفع (${d.long("averageTurnResponseMs")} ms) رغم وصول الصوت؛ التأخر في الشبكة أو النموذج.")
+            if (d.text("failureDetail").isNotBlank()) add("تفاصيل الفشل: ${d.text("failureDetail")}")
+        }
+        val transcript = d.text("conversationTranscript").ifBlank {
+            listOf(d.text("inputText").takeIf { it.isNotBlank() }?.let { "العميل: $it" }, d.text("outputText").takeIf { it.isNotBlank() }?.let { "Gemini: $it" })
+                .filterNotNull().joinToString("\n")
+        }
+        return CallDetail(d.text("name").ifBlank { d.text("phone").ifBlank { "مكالمة" } }, lines, findings, transcript)
+    }
+}
+
+@Composable
+internal fun CallDetailDialog(detail: CallDetail?, onClose: () -> Unit) {
+    if (detail == null) return
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("تفاصيل المكالمة: ${detail.title}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                detail.lines.forEach { Text("${it.label}: ${it.value}", style = MaterialTheme.typography.bodySmall) }
+                Text("التحليل", style = MaterialTheme.typography.titleSmall)
+                if (detail.findings.isEmpty()) Text("لا توجد مؤشرات مشكلة في البيانات المسجلة.", style = MaterialTheme.typography.bodySmall)
+                detail.findings.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                Text("الحوار", style = MaterialTheme.typography.titleSmall)
+                Text(detail.transcript.ifBlank { "لا توجد بيانات" }, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("إغلاق") } },
+    )
+}

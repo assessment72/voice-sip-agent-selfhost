@@ -1341,6 +1341,7 @@ class GatewayRuntime private constructor(context: Context) {
         runCatching { customers.search(query, limit.coerceIn(1, 200)) }.getOrDefault(emptyList())
     fun localCallHistory(phone: String? = null, limit: Int = 50): List<CallHistoryEntry> =
         runCatching { customers.listCallHistory(phone, limit) }.getOrDefault(emptyList())
+    internal fun callDetail(id: String): CallDetail? = runCatching { customers.callDetail(id) }.getOrNull()
     fun localCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         runCatching { customers.listCustomerMessages(customerId, limit) }.getOrDefault(emptyList())
     fun localDatabaseSchedules(): String = runCatching {

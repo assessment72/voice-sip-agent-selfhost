@@ -487,6 +487,8 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
     var refresh by remember { mutableIntStateOf(0) }
     var loadError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    var detail by remember { mutableStateOf<CallDetail?>(null) }
+    CallDetailDialog(detail) { detail = null }
     LaunchedEffect(rt, refresh) {
         loading = true
         loadError = ""
@@ -541,7 +543,7 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
                 else "لا توجد مكالمات محفوظة حسب عوامل التصفية المحددة.")
         } else {
             visible.forEach { item ->
-                CallCard(item) {
+                CallCard(item, onDetails = if (item.id.isBlank()) null else { { scope.launch { detail = withContext(Dispatchers.IO) { rt.callDetail(item.id) } } } }) {
                     scope.launch {
                         val customer = withContext(Dispatchers.IO) { rt.searchLocalCustomers(item.phone, 1).firstOrNull() }
                         customer?.id?.let(onOpenCustomer)
@@ -553,7 +555,7 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
 }
 
 @Composable
-private fun CallCard(item: CallHistoryEntry, onCustomer: (() -> Unit)? = null) {
+private fun CallCard(item: CallHistoryEntry, onDetails: (() -> Unit)? = null, onCustomer: (() -> Unit)? = null) {
     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(when (item.source) { "sip" -> "مكالمة SIP"; "ai" -> "مكالمة الذكاء الاصطناعي"; else -> "مصدر المكالمة غير محدد" }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         Text(item.name.ifBlank { item.phone.ifBlank { "مكالمة" } }, style = MaterialTheme.typography.titleMedium)
@@ -562,6 +564,7 @@ private fun CallCard(item: CallHistoryEntry, onCustomer: (() -> Unit)? = null) {
         if (item.direction.isNotBlank()) Text("الاتجاه: ${item.direction}")
         if (item.startedAt > 0) Text("بدأت: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(item.startedAt))}", style = MaterialTheme.typography.bodySmall)
         if (item.inputText.isNotBlank()) Text("ملخص العميل: ${item.inputText.take(250)}", style = MaterialTheme.typography.bodySmall)
+        if (onDetails != null) TextButton(onClick = onDetails) { Text("تفاصيل وتحليل المكالمة") }
         if (onCustomer != null && item.phone.isNotBlank()) TextButton(onClick = onCustomer) { Text("فتح ملف العميل") }
     } }
 }

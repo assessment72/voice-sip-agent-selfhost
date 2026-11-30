@@ -394,6 +394,7 @@ data class CallHistoryEntry(
     val startedAt: Long, val endedAt: Long, val inputText: String, val outputText: String,
     val direction: String = "",
     val source: String = "unknown",
+    val id: String = "",
 )
 data class CustomerMessageEntry(
     val direction: String, val body: String, val time: Long,
@@ -1315,6 +1316,10 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "turnResponseCount" to report.turnResponseCount, "lastTurnResponseMs" to (report.lastTurnResponseMs ?: 0L),
             "averageTurnResponseMs" to (report.averageTurnResponseMs ?: 0L), "turnCount" to report.turnCount,
             "lastSpeechEndAt" to (report.lastSpeechEndAt ?: 0L), "createdAt" to System.currentTimeMillis(),
+            "inputPeakDbfs" to report.inputPeakDbfs, "inputRmsDbfs" to report.inputRmsDbfs,
+            "inputSilentFrames" to report.inputSilentFrames, "inputMeasuredFrames" to report.inputMeasuredFrames,
+            "uplinkQueuePeakBytes" to report.uplinkQueuePeakBytes, "uplinkBacklogDrops" to report.uplinkBacklogDrops,
+            "geminiSetupMs" to (report.geminiSetupMs ?: 0L),
         ))
         report.number?.let(::findByPhone)?.id?.let { addMemory(it, "نتيجة مكالمة ${report.endedAt}: ${report.cause?.name ?: "NORMAL"}\n${report.conversationTranscript.ifBlank { report.outputText }}", "gemini_call") }
     }
@@ -1355,7 +1360,9 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             .map { d -> CallHistoryEntry(d.text("phone"), d.text("name"), d.text("company"),
                 d.text("cause"), d.long("startedAt"), d.long("endedAt"), d.text("inputText"), d.text("outputText"),
                 d.text("direction").ifBlank { d.text("callDirection") },
-                d.text("source").ifBlank { "unknown" }) }
+                d.text("source").ifBlank { "unknown" }, d.id) }
+
+    internal fun callDetail(id: String): CallDetail? = read("call_summaries", id)?.let(CallDetailModel::build)
 
     fun listCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         query("customer_messages") { it.text("customerId") == customerId }
