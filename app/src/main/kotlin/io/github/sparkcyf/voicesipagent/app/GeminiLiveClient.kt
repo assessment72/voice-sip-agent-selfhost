@@ -244,14 +244,14 @@ internal class GeminiLiveClient(
                     .put("responseModalities", org.json.JSONArray().put("AUDIO"))
                     // Keep telephone turns short; long native-audio responses fill the
                     // cellular playback queue and make the caller speak over stale audio.
-                    .put("maxOutputTokens", 120))
+                    .put("maxOutputTokens", 180))
                 .put("realtimeInputConfig", JSONObject()
                     .put("automaticActivityDetection", JSONObject()
                         .put("disabled", false)
                         .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                         .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
                         .put("prefixPaddingMs", 120)
-                        .put("silenceDurationMs", 400)))
+                        .put("silenceDurationMs", 700)))
                 .put("systemInstruction", JSONObject().put("parts", org.json.JSONArray()
                     .put(JSONObject().put("text", instructions))))
                 .put("inputAudioTranscription", JSONObject())
