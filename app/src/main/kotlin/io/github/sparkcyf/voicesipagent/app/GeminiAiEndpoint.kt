@@ -31,6 +31,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
+private const val MAX_OUTPUT_QUEUE_FRAMES = 75 // about 1.5 s at the narrowband 20 ms clock
 
 /** Text-only Gemini helper for customer marketing SMS. Separate from the configured Live audio model. */
 internal class GeminiSmsWriter(private val apiKey: () -> String) {
@@ -157,7 +158,7 @@ internal data class AiCallReport(
         appendLine("استقبال صوت Gemini: ${outputFrames > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار مشغّل)")
         appendLine("SIM uplink المقاس عند منفذ PCM: $simUplinkFrames إطار؛ الذروة $simUplinkPeak؛ RMS ${simUplinkRms?.let { "%.1f".format(it) } ?: "غير متاح"}")
         appendLine("SIM downlink المقاس عند منفذ PCM: $simDownlinkFrames إطار؛ مسار الصوت: $simAudioRoute")
-        appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء للطابور: ${outputQueuePeak}/1000")
+        appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء للطابور منخفض التأخير: ${outputQueuePeak}/$MAX_OUTPUT_QUEUE_FRAMES")
         if (inputPeakDbfs != null && inputRmsDbfs != null) {
             appendLine("مستوى صوت العميل الداخل: ذروة ${"%.1f".format(inputPeakDbfs)} dBFS؛ RMS ${"%.1f".format(inputRmsDbfs)} dBFS؛ إطارات شبه صامتة: $inputSilentFrames من $inputMeasuredFrames")
         }
@@ -414,7 +415,7 @@ internal class GeminiAiEndpoint(
         directHandoffCommitted = false
     }
 
-    private class AiLeg(
+        private class AiLeg(
         id: String, remote: Party, target: String?, private val context: CallContext, private val key: () -> String, private val model: () -> String,
         private val speechRate: () -> Float,
         private val report: (AiCallReport) -> Unit,
@@ -423,7 +424,9 @@ internal class GeminiAiEndpoint(
         private val requestHangup: () -> Unit,
         private val simDiagnostics: () -> io.github.sparkcyf.voicesipagent.voice.MediaDiagnostics?,
     ) : AbstractCallLeg(id, "gemini", LegDirection.OUTBOUND, remote, target) {
-        companion object { private const val MAX_TRANSCRIPT_CHARS = 24_000 }
+            companion object {
+                private const val MAX_TRANSCRIPT_CHARS = 24_000
+            }
         private val port = AiPort()
         private val started = System.currentTimeMillis()
         private var client: GeminiLiveClient? = null
@@ -749,8 +752,8 @@ ${context.salesInfo}
 
         private inner class AiPort : MediaPort {
             // Gemini may deliver spoken output in bursts faster than the 20 ms cellular clock.
-            // A short 2-second queue discarded speech; 20 seconds is still bounded and modest in memory.
-            private val output = ArrayBlockingQueue<ShortArray>(1_000)
+            // Keep this deliberately short: stale speech is worse than a tiny gap on a live call.
+            private val output = ArrayBlockingQueue<ShortArray>(MAX_OUTPUT_QUEUE_FRAMES)
             private val outputBuffer = GeminiPcmOutputBuffer(PcmFormat.NARROWBAND.frameSamples)
             private val frameSamples = PcmFormat.NARROWBAND.frameSamples
             private var playbackFrame: ShortArray? = null
@@ -821,11 +824,16 @@ ${context.salesInfo}
                 val now = SystemClock.elapsedRealtime()
                 var endCallerTurn = false
                 if (isSpeechLike(frame)) {
+                    // Barge-in must be immediate. Do not make the caller listen to already queued
+                    // Gemini audio while the server is detecting the interruption.
+                    if (output.isNotEmpty() || playbackFrame != null || playbackNextFrame != null) {
+                        interruptOutput()
+                    }
                     onCallerSpeechDetected()
                     if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
                     lastSpeechAt = now
                 } else if (turnSpeechStartedAt != null && lastSpeechAt != null &&
-                    now - lastSpeechAt!! >= 450 && turnEndGate.trySignal()) {
+                    now - lastSpeechAt!! >= 350 && turnEndGate.trySignal()) {
                     // Finalize the caller turn explicitly. Without this signal Gemini can keep
                     // waiting for a server-side VAD edge that is unreliable on narrowband
                     // cellular audio, leaving the caller unheard after the opening greeting.
