@@ -1374,6 +1374,12 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             .map { d -> CustomerMessageEntry(d.text("direction"), d.text("body"),
                 maxOf(d.long("receivedAt"), d.long("sentAt"), d.long("createdAt"))) }
 
+    /** Every displayable call and SMS appointment (not truncated to the oldest rows) for the appointments board. */
+    internal fun scheduleBoardData(): Pair<List<CallSchedule>, List<SmsSchedule>> = Pair(
+        query("call_schedules").map(::scheduleFrom).filter { ScheduleCommandParser.isDisplayableSchedule(it.phone, it.runAt) },
+        query("sms_schedules").map(::smsScheduleFrom).filter { ScheduleCommandParser.isDisplayableSchedule(it.phone, it.runAt) },
+    )
+
     fun listSchedules(limit: Int = 20) = query("call_schedules")
         .map(::scheduleFrom)
         .filter { ScheduleCommandParser.isDisplayableSchedule(it.phone, it.runAt) }

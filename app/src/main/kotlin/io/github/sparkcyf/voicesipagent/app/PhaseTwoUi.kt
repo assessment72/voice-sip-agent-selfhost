@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -169,8 +170,7 @@ private fun SchedulesManagementPage(rt: GatewayRuntime) {
     var recurrence by remember { mutableStateOf("none") }
     var runAt by remember { mutableStateOf<Long?>(null) }
     var recurrenceUntil by remember { mutableStateOf<Long?>(null) }
-    var cancelId by remember { mutableStateOf("") }
-    var report by remember { mutableStateOf("اضغط تحديث لعرض المواعيد المحفوظة.") }
+    var boardRefresh by remember { mutableStateOf(0) }
     var result by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PhaseTwoCard("جدولة اتصال") {
@@ -179,25 +179,24 @@ private fun SchedulesManagementPage(rt: GatewayRuntime) {
             OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("رقم الهاتف") }, singleLine = true)
             OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("ملاحظة وتعليمات الاتصال") })
             OutlinedButton(onClick = { choosePhaseTwoDateTime(context) { runAt = it } }) { Text("موعد الاتصال: ${phaseTwoDateLabel(runAt)}") }
-            OutlinedTextField(recurrence, { recurrence = it }, Modifier.fillMaxWidth(), label = { Text("التكرار: none أو يومي أو أسبوعي أو شهري") }, singleLine = true)
+            Text("التكرار", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("none" to "مرة واحدة", "daily" to "يومي", "weekly" to "أسبوعي", "monthly" to "شهري").forEach { (value, label) ->
+                    FilterChip(selected = recurrence == value, onClick = { recurrence = value; if (value == "none") recurrenceUntil = null }, label = { Text(label) })
+                }
+            }
             OutlinedButton(onClick = { choosePhaseTwoDateTime(context) { recurrenceUntil = it } }) { Text("انتهاء التكرار: ${phaseTwoDateLabel(recurrenceUntil)}") }
             Button(onClick = {
                 val at = runAt
                 if (at == null) result = "حدد موعد الاتصال أولاً."
                 else if (recurrence !in setOf("none", "daily", "weekly", "monthly", "يومي", "أسبوعي", "شهري")) result = "اختر تكراراً صحيحاً."
                 else if (recurrence == "none" && recurrenceUntil != null) result = "لا يمكن تحديد انتهاء التكرار بدون تكرار."
-                else rt.saveManualCallSchedule(customerId, phone, at, note, recurrence, recurrenceUntil) { value -> scope.launch(Dispatchers.Main) { result = value; rt.listAllSchedules { reportValue -> scope.launch(Dispatchers.Main) { report = reportValue } } } }
+                else rt.saveManualCallSchedule(customerId, phone, at, note, recurrence, recurrenceUntil) { value -> scope.launch(Dispatchers.Main) { result = value; boardRefresh++ } }
             }) { Text("حفظ الموعد") }
             if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
         }
         PhaseTwoCard("المواعيد المسجلة") {
-            Button(onClick = { rt.listAllSchedules { value -> scope.launch(Dispatchers.Main) { report = value } } }) { Text("تحديث القائمة") }
-            Text(report, style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(cancelId, { cancelId = it }, Modifier.fillMaxWidth(), label = { Text("معرّف موعد الاتصال للإلغاء") }, singleLine = true)
-            OutlinedButton(onClick = {
-                if (cancelId.isBlank()) result = "أدخل معرّف الموعد."
-                else rt.cancelCallSchedule(cancelId) { cancelled -> scope.launch(Dispatchers.Main) { result = if (cancelled) "تم إلغاء الموعد." else "لم يتم العثور على موعد قابل للإلغاء."; rt.listAllSchedules { value -> scope.launch(Dispatchers.Main) { report = value } } } }
-            }) { Text("إلغاء موعد الاتصال") }
+            SchedulesBoard(rt, boardRefresh) { result = it }
         }
     }
 }

@@ -1675,6 +1675,11 @@ class GatewayRuntime private constructor(context: Context) {
     }.getOrElse { "تعذر قراءة مهام المصالحة: ${it.javaClass.simpleName}" }
     fun salesAdminLeadsReport(): String = runCatching { customers.salesAdminLeadsReport() }.getOrElse { "تعذر تحميل طلبات الإدارة: ${it.javaClass.simpleName}" }
     internal fun consentCenterSnapshot(): ConsentCenterSnapshot = customers.consentCenterSnapshot()
+    internal fun scheduleBoard(): List<ScheduleItem> {
+        val (calls, sms) = customers.scheduleBoardData()
+        return SchedulesBoardModel.build(calls, sms, customers.allCustomers(), System.currentTimeMillis(), java.time.ZoneId.systemDefault())
+    }
+
     private val whatsappTestLog by lazy { WhatsAppTestLog(app) }
 
     /** Sends one approved-template message to the owner's own number. Never touches customer records or consent state. */
