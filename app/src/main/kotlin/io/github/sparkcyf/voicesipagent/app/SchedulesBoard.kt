@@ -72,9 +72,8 @@ internal object SchedulesBoardModel {
         val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
         val day = Instant.ofEpochMilli(runAt).atZone(zone).toLocalDate()
         return when {
-            runAt < nowMs && day.isBefore(today) -> ScheduleBucket.OVERDUE
-            day == today -> ScheduleBucket.TODAY
             runAt < nowMs -> ScheduleBucket.OVERDUE
+            day == today -> ScheduleBucket.TODAY
             else -> ScheduleBucket.UPCOMING
         }
     }

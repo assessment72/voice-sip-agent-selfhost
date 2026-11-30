@@ -1,7 +1,6 @@
 package io.github.sparkcyf.voicesipagent.app
 
 import java.time.ZoneId
-import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -9,7 +8,7 @@ import org.junit.Test
 
 class SchedulesBoardModelTest {
     private val zone = ZoneId.of("Asia/Aden")
-    private fun ms(d: Int, h: Int) = ZonedDateTime.of(2026, 11, d, h, 0, 0, 0, zone).toInstant().toEpochMilli()
+    private fun ms(d: Int, h: Int) = java.time.LocalDate.of(2026, 11, 30).plusDays(d - 30L).atTime(h, 0).atZone(zone).toInstant().toEpochMilli()
     private val now = ms(30, 12)
 
     @Test fun bucketsFollowStatusAndDay() {
