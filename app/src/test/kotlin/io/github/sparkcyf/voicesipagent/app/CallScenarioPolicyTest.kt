@@ -34,7 +34,7 @@ class CallScenarioPolicyTest {
     @Test fun outgoingOpeningKeepsPermissionAndAIDisclosure() {
         val opening = CallScenarioPolicy.openingTurn(ConversationDirection.OUTGOING, true, " X")
         assertTrue(opening.contains("مساعد مبيعات آلي"))
-        assertTrue(opening.contains("دقيقة واحدة"))
+        assertTrue(opening.contains("هل الوقت مناسب لدقيقة؟"))
         assertNotEquals(opening, CallScenarioPolicy.openingTurn(ConversationDirection.INCOMING, true, " X"))
     }
 
