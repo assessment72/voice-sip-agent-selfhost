@@ -37,4 +37,11 @@ class CallScenarioPolicyTest {
         assertTrue(opening.contains("دقيقة واحدة"))
         assertNotEquals(opening, CallScenarioPolicy.openingTurn(ConversationDirection.INCOMING, true, " X"))
     }
+
+    @Test fun openingInstructionIsShortAndRequiresOnlyOneQuestion() {
+        val opening = CallScenarioPolicy.openingTurn(ConversationDirection.OUTGOING, true, " X")
+        assertTrue(opening.length < 300)
+        assertTrue(opening.contains("سؤالاً واحداً فقط"))
+        assertTrue(opening.contains("توقف تماماً واستمع"))
+    }
 }

@@ -469,6 +469,7 @@ internal class GeminiAiEndpoint(
         - أظهر أنك فهمت كلام الشخص أحياناً بعبارة قصيرة وطبيعية مثل «فهمت عليك» أو «يعني احتياجكم هو...»، لكن لا تكرر نفس العبارة في كل رد.
         - أجب عن سؤال الشخص أولاً قبل الانتقال إلى هدف التأهيل. إذا صحح معلومة أو غيّر الموضوع، اتبع التصحيح والموضوع الجديد ثم ارجع للهدف فقط عندما يكون مناسباً.
         - اسأل سؤالاً واحداً فقط في كل دور. لا تجمع الاسم والمدينة والكمية وموعد التوريد في سؤال واحد.
+        - في الافتتاح والردود الهاتفية، استخدم جملة أو جملتين قصيرتين فقط ثم اصمت. لا تكرر بيانات العميل ولا تجمع أكثر من سؤال، ولا تبدأ السؤال التالي قبل وصول إجابة واضحة.
         - بعد كل إجابة مهمة، اترك مساحة للطرف الآخر. لا تبدأ سؤالاً جديداً قبل أن ينتهي من فكرته.
         - اجعل معظم الردود جملة أو جملتين قصيرتين. لا تستخدم قوائم طويلة أو شرحاً تسويقياً متواصلاً.
         - إذا بدأ الشخص بالكلام أثناء ردك، توقف عن الكلام فوراً واستمع. لا تكمل الجملة القديمة ولا تدافع عن ردك السابق، وابنِ ردك التالي على الكلام الجديد.
@@ -824,7 +825,7 @@ ${context.salesInfo}
                     if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
                     lastSpeechAt = now
                 } else if (turnSpeechStartedAt != null && lastSpeechAt != null &&
-                    now - lastSpeechAt!! >= 200 && turnEndGate.trySignal()) {
+                    now - lastSpeechAt!! >= 450 && turnEndGate.trySignal()) {
                     // Finalize the caller turn explicitly. Without this signal Gemini can keep
                     // waiting for a server-side VAD edge that is unreliable on narrowband
                     // cellular audio, leaving the caller unheard after the opening greeting.

@@ -241,7 +241,10 @@ internal class GeminiLiveClient(
             .put("setup", JSONObject()
                 .put("model", "models/$model")
                 .put("generationConfig", JSONObject()
-                    .put("responseModalities", org.json.JSONArray().put("AUDIO")))
+                    .put("responseModalities", org.json.JSONArray().put("AUDIO"))
+                    // Keep telephone turns short; long native-audio responses fill the
+                    // cellular playback queue and make the caller speak over stale audio.
+                    .put("maxOutputTokens", 180))
                 .put("realtimeInputConfig", JSONObject()
                     .put("automaticActivityDetection", JSONObject()
                         .put("disabled", false)
