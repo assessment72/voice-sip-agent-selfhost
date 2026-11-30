@@ -80,6 +80,7 @@ internal fun OutreachPage(rt: GatewayRuntime) {
             style = MaterialTheme.typography.bodySmall,
         )
         if (notice.isNotBlank()) Text(notice, color = MaterialTheme.colorScheme.primary)
+        WhatsAppTestCard(rt)
         if (loading) CircularProgressIndicator()
         else if (rows.isEmpty()) Text("لا توجد تسلسلات متابعة بعد.")
         else rows.forEach { row ->

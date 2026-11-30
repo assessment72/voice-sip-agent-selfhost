@@ -1675,6 +1675,30 @@ class GatewayRuntime private constructor(context: Context) {
     }.getOrElse { "تعذر قراءة مهام المصالحة: ${it.javaClass.simpleName}" }
     fun salesAdminLeadsReport(): String = runCatching { customers.salesAdminLeadsReport() }.getOrElse { "تعذر تحميل طلبات الإدارة: ${it.javaClass.simpleName}" }
     internal fun consentCenterSnapshot(): ConsentCenterSnapshot = customers.consentCenterSnapshot()
+    private val whatsappTestLog by lazy { WhatsAppTestLog(app) }
+
+    /** Sends one approved-template message to the owner's own number. Never touches customer records or consent state. */
+    fun sendWhatsAppTest(recipient: String, templateName: String, callback: (String) -> Unit) {
+        outreachWorker.execute {
+            val message = runCatching {
+                val current = settings
+                if (current.whatsappAccessToken.isBlank() || current.whatsappPhoneNumberId.isBlank())
+                    return@runCatching "أدخل Phone Number ID والرمز في الإعدادات أولاً."
+                val now = System.currentTimeMillis()
+                when (val decision = WhatsAppTestPolicy.decide(recipient, allCustomers().map { it.phone }, whatsappTestLog.times(), now)) {
+                    is WhatsAppTestDecision.Blocked -> decision.reason
+                    is WhatsAppTestDecision.Allowed -> {
+                        whatsappTestLog.record(now) // count the attempt before sending so retries cannot bypass the limit
+                        val submission = WhatsAppCloudApiClient(current.whatsappAccessToken.trim(), current.whatsappPhoneNumberId.trim(), current.whatsappGraphVersion.trim())
+                            .sendApprovedTemplate(decision.recipientDigits, templateName.trim(), current.whatsappTemplateLanguage.trim(), listOf("اختبار", "رسالة تجريبية من Voicx"))
+                        "قبلت Meta الطلب (معرّف الرسالة: ${submission.messageId ?: "غير متاح"}). القبول لا يعني التسليم؛ تحقق من وصولها على هاتفك."
+                    }
+                }
+            }.getOrElse { "فشل الإرسال التجريبي: ${it.message?.take(200) ?: it.javaClass.simpleName}" }
+            callback(message)
+        }
+    }
+
     internal fun allCustomers(): List<VoicxCustomer> = customers.allCustomers()
     internal fun reportDatasets(): List<ReportDataset> = customers.reportDatasets()
     internal fun reportCampaigns(): List<Pair<String, String>> = customers.reportCampaigns()
