@@ -31,7 +31,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val MAX_OUTPUT_QUEUE_FRAMES = 75 // about 1.5 s at the narrowband 20 ms clock
+private const val MAX_OUTPUT_QUEUE_FRAMES = 35 // about 700 ms at the narrowband 20 ms clock
 
 /** Text-only Gemini helper for customer marketing SMS. Separate from the configured Live audio model. */
 internal class GeminiSmsWriter(private val apiKey: () -> String) {
@@ -613,12 +613,15 @@ ${context.salesInfo}
                 { text ->
                     // Gemini can emit punctuation-only partials for noise or an empty turn;
                     // they are not evidence that the caller said something meaningful.
-                    if (text.any { it.isLetterOrDigit() }) {
+                    val meaningfulText = text.trim().takeIf { it.isNotBlank() &&
+                        !it.equals("[noise]", ignoreCase = true) &&
+                        !it.equals("noise", ignoreCase = true) }
+                    if (meaningfulText != null && meaningfulText.any { it.isLetterOrDigit() }) {
                         inputText = (inputText + " " + text).trim().takeLast(12_000)
                         appendTranscript("العميل", text)
                         intentTranscriptBuffer = (intentTranscriptBuffer + " " + text).trim().takeLast(240)
                     }
-                    if (text.any { it.isLetterOrDigit() } && state != LegState.ENDED && callerIntentHandled.compareAndSet(false, true)) {
+                    if (meaningfulText != null && meaningfulText.any { it.isLetterOrDigit() } && state != LegState.ENDED && callerIntentHandled.compareAndSet(false, true)) {
                         when (VoiceCallIntentDetector.detect(intentTranscriptBuffer)) {
                             VoiceCallIntent.HANDOFF_TO_EMPLOYEE -> {
                                 if (requestHandoff()) {
@@ -778,6 +781,7 @@ ${context.salesInfo}
             private var lastSpeechAt: Long? = null
             private val turnEndGate = GeminiTurnEndGate()
             private var noiseFloorRms = 80.0
+            private var speechConfirmationFrames = 0
             private var currentTurnFirstOutputAt: Long? = null
             private val turnResponseLatencies = mutableListOf<Long>()
             private val turnSpeechDurations = mutableListOf<Long>()
@@ -833,7 +837,7 @@ ${context.salesInfo}
                     if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
                     lastSpeechAt = now
                 } else if (turnSpeechStartedAt != null && lastSpeechAt != null &&
-                    now - lastSpeechAt!! >= 350 && turnEndGate.trySignal()) {
+                    now - lastSpeechAt!! >= 300 && turnEndGate.trySignal()) {
                     // Finalize the caller turn explicitly. Without this signal Gemini can keep
                     // waiting for a server-side VAD edge that is unreliable on narrowband
                     // cellular audio, leaving the caller unheard after the opening greeting.
@@ -931,10 +935,11 @@ ${context.salesInfo}
                     if (amplitude > peak) peak = amplitude
                 }
                 val rms = sqrt(sumSquares / frame.size)
-                val threshold = maxOf(220.0, noiseFloorRms * 2.8)
-                val speech = rms >= threshold && peak >= 420
-                if (!speech) noiseFloorRms = noiseFloorRms * 0.98 + rms * 0.02
-                return speech
+                val threshold = maxOf(300.0, noiseFloorRms * 3.2)
+                val candidate = rms >= threshold && peak >= 600
+                if (candidate) speechConfirmationFrames++ else speechConfirmationFrames = 0
+                if (!candidate) noiseFloorRms = noiseFloorRms * 0.98 + rms * 0.02
+                return speechConfirmationFrames >= 2
             }
         }
     }
