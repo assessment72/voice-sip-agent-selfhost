@@ -24,6 +24,8 @@ internal object ReportDatasets {
             ReportMetricDef("incoming", "واردة", "incoming"),
             ReportMetricDef("outgoing", "صادرة", "outgoing"),
             ReportMetricDef("campaign", "ضمن حملة", "campaign"),
+            ReportMetricDef("qualified", "عملاء مؤهلون مبدئياً", "qualified"),
+            ReportMetricDef("nextstep", "اتفقوا على خطوة تالية", "nextstep"),
         ),
         rows = docs.map { d ->
             val at = d.long("startedAt").takeIf { it > 0 } ?: d.long("createdAt")
@@ -43,6 +45,8 @@ internal object ReportDatasets {
                     if (direction == "incoming") add("incoming")
                     if (direction == "outgoing") add("outgoing")
                     if (d.text("campaignId").isNotBlank()) add("campaign")
+                    if (d.int("qualifiedTopics") >= 3) add("qualified")
+                    if (d.text("nextStep") == "agreed") add("nextstep")
                 },
                 searchText = search(d.text("name"), d.text("phone"), d.text("company")),
                 campaignId = d.text("campaignId"),

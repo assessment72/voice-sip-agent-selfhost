@@ -19,6 +19,8 @@ internal data class CallDetail(
     val lines: List<CallDetailLine>,
     val findings: List<String>,
     val transcript: String,
+    val dialogue: List<CallDetailLine> = emptyList(),
+    val scoreBreakdown: List<String> = emptyList(),
 )
 
 /** Builds the call-detail view from a stored call summary. Absent measurements are shown as «غير متاح», never as zero. */
@@ -79,7 +81,19 @@ internal object CallDetailModel {
             listOf(d.text("inputText").takeIf { it.isNotBlank() }?.let { "العميل: $it" }, d.text("outputText").takeIf { it.isNotBlank() }?.let { "Gemini: $it" })
                 .filterNotNull().joinToString("\n")
         }
-        return CallDetail(d.text("name").ifBlank { d.text("phone").ifBlank { "مكالمة" } }, lines, findings, transcript)
+        val analysis = CallQualityAnalyzer.analyze(d.text("conversationTranscript"))
+        val hasDialogue = analysis.customerTurns + analysis.assistantTurns > 0
+        val dialogue = if (!hasDialogue) emptyList() else listOf(
+            CallDetailLine("دورات العميل / المساعد", "${analysis.customerTurns} / ${analysis.assistantTurns}"),
+            CallDetailLine("حصة كلام المساعد", analysis.assistantWordShare?.let { "$it٪" } ?: NA),
+            CallDetailLine("أسئلة المساعد", analysis.questionsAsked.toString()),
+            CallDetailLine("محاور الاحتياج المكتشفة", analysis.discoveredTopics.joinToString("، ").ifBlank { "لم تُكتشف" }),
+            CallDetailLine("تأهيل العميل", if (analysis.qualified) "مؤهل مبدئياً (3 محاور فأكثر)" else "غير مكتمل"),
+            CallDetailLine("اعتراضات العميل", analysis.objections.joinToString("، ").ifBlank { "لا يوجد" }),
+            CallDetailLine("الانتقال للخطوة التالية", analysis.nextStep.label),
+            CallDetailLine("تقييم أداء المساعد", analysis.score?.let { "$it / 100" } ?: NA),
+        )
+        return CallDetail(d.text("name").ifBlank { d.text("phone").ifBlank { "مكالمة" } }, lines, findings + analysis.issues, transcript, dialogue, analysis.scoreBreakdown)
     }
 }
 
@@ -92,6 +106,11 @@ internal fun CallDetailDialog(detail: CallDetail?, onClose: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 detail.lines.forEach { Text("${it.label}: ${it.value}", style = MaterialTheme.typography.bodySmall) }
+                if (detail.dialogue.isNotEmpty()) {
+                    Text("تحليل الحوار (مؤشرات تقريبية تعتمد على كلمات النص)", style = MaterialTheme.typography.titleSmall)
+                    detail.dialogue.forEach { Text("${it.label}: ${it.value}", style = MaterialTheme.typography.bodySmall) }
+                    detail.scoreBreakdown.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
                 Text("التحليل", style = MaterialTheme.typography.titleSmall)
                 if (detail.findings.isEmpty()) Text("لا توجد مؤشرات مشكلة في البيانات المسجلة.", style = MaterialTheme.typography.bodySmall)
                 detail.findings.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }

@@ -493,6 +493,8 @@ internal class GeminiAiEndpoint(
 
 ${CallScenarioPolicy.promptSection(context.direction, context.knownCustomer)}
 
+${SalesPersonaPolicy.promptSection()}
+
 هدف المكالمة: التأهل الأولي لفرصة توريد ديزل، فهم نشاط العميل واحتياجه، ثم عرض تسجيل طلب متابعة أو إعداد طلب عرض سعر للمراجعة من الإدارة.
 
 سير الحوار:
@@ -716,7 +718,7 @@ ${context.salesInfo}
             if (clean.isBlank()) return
             synchronized(transcriptLock) {
                 if (conversationTranscript.length >= MAX_TRANSCRIPT_CHARS) return
-                val prefix = if (conversationTranscript.isEmpty()) "" else "\\n"
+                val prefix = if (conversationTranscript.isEmpty()) "" else "\n"
                 val line = "$prefix$speaker: $clean"
                 val remaining = MAX_TRANSCRIPT_CHARS - conversationTranscript.length
                 conversationTranscript.append(line.take(remaining))

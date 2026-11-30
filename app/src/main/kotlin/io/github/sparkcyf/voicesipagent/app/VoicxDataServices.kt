@@ -1298,6 +1298,7 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         val campaignId = campaignCustomerId?.let { read("campaign_customers", it)?.text("campaignId") }
             ?: scheduleId?.let { read("call_schedules", it)?.text("campaignId") }
         val id = UUID.randomUUID().toString()
+        val analysis = CallQualityAnalyzer.analyze(report.conversationTranscript)
         save("call_summaries", id, mapOf(
             "phone" to report.number.orEmpty(), "name" to report.name.orEmpty(), "role" to report.role.orEmpty(),
             "company" to report.company.orEmpty(), "startedAt" to report.startedAt, "endedAt" to report.endedAt,
@@ -1320,8 +1321,10 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "inputSilentFrames" to report.inputSilentFrames, "inputMeasuredFrames" to report.inputMeasuredFrames,
             "uplinkQueuePeakBytes" to report.uplinkQueuePeakBytes, "uplinkBacklogDrops" to report.uplinkBacklogDrops,
             "geminiSetupMs" to (report.geminiSetupMs ?: 0L),
+            "nextStep" to analysis.nextStep.key, "qualifiedTopics" to analysis.discoveredTopics.size,
+            "assistantScore" to (analysis.score ?: -1),
         ))
-        report.number?.let(::findByPhone)?.id?.let { addMemory(it, "نتيجة مكالمة ${report.endedAt}: ${report.cause?.name ?: "NORMAL"}\n${report.conversationTranscript.ifBlank { report.outputText }}", "gemini_call") }
+        report.number?.let(::findByPhone)?.id?.let { addMemory(it, CallMemoryNote.build(report.endedAt, report.cause?.name ?: "NORMAL", analysis, report.conversationTranscript.ifBlank { report.outputText }), "gemini_call") }
     }
     /** Persist bridge call direction and source; enrich an existing Gemini report when possible. */
     fun recordBridgeCall(phone: String, direction: String, startedAt: Long, endedAt: Long, cause: String, source: String) {
