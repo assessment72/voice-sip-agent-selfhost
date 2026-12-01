@@ -59,6 +59,8 @@ android {
         resources.excludes += "META-INF/*.kotlin_module"
         // Firestore brings common metadata files through Google Play services.
         resources.excludes += "META-INF/DEPENDENCIES"
+        // MongoDB driver-core and bson both package native-image metadata.
+        resources.excludes += "META-INF/native-image/**"
     }
 }
 
