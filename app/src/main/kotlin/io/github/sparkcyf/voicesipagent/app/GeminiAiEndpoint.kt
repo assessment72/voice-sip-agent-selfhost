@@ -31,7 +31,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val MAX_OUTPUT_QUEUE_FRAMES = 45 // about 900 ms at the narrowband 20 ms clock
+private const val MAX_OUTPUT_QUEUE_FRAMES = 1_000 // about 20 s; barge-in clears it immediately
 
 /** Text-only Gemini helper for customer marketing SMS. Separate from the configured Live audio model. */
 internal class GeminiSmsWriter(private val apiKey: () -> String) {
