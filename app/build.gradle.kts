@@ -57,14 +57,14 @@ android {
     }
     packaging {
         resources.excludes += "META-INF/*.kotlin_module"
-        // MongoDB's driver-core and bson jars both contain native-image metadata that is not
-        // needed in an Android APK and can contain duplicate paths during resource merging.
-        resources.excludes += "META-INF/native-image/**"
+        // Firestore brings common metadata files through Google Play services.
+        resources.excludes += "META-INF/DEPENDENCIES"
     }
 }
 
 dependencies {
     implementation(project(":voice-api"))
+    implementation(project(":audio-engine"))
     implementation(project(":sip"))
     implementation(project(":gateway"))
     implementation(project(":telephony"))
@@ -74,12 +74,13 @@ dependencies {
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.fragment.ktx)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
-    implementation(libs.mongodb.driver.sync)
+    implementation(libs.play.services.auth)
     testImplementation(libs.junit)
     testImplementation(libs.mockito.core)
     // Use a real JSON implementation in local JVM tests instead of Android's mockable stubs.

@@ -23,6 +23,7 @@ rootProject.name = "android-voice-sip-agent"
 
 // Pure JVM modules (no Android dependency; unit-testable on the host)
 include(":voice-api")
+include(":audio-engine")
 include(":sip")
 include(":gateway")
 
