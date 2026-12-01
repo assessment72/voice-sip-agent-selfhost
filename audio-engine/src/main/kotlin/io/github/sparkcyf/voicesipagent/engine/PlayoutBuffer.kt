@@ -77,6 +77,11 @@ class PlayoutBuffer(private val frameSamples: Int, private val maxFrames: Int) {
         if (current == null) return null
         val result = ShortArray(frameSamples)
         for (i in result.indices) {
+            while (position >= frameSamples && next != null) {
+                position -= frameSamples
+                current = next
+                next = queue.pollFirst()
+            }
             val active = current ?: break
             val index = position.toInt().coerceIn(0, frameSamples - 1)
             val fraction = (position - index).coerceIn(0.0, 1.0)
@@ -85,11 +90,12 @@ class PlayoutBuffer(private val frameSamples: Int, private val maxFrames: Int) {
             result[i] = Math.round(a + (b - a) * fraction).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             position += rate
-            while (position >= frameSamples && next != null) {
-                position -= frameSamples
-                current = next
-                next = queue.pollFirst()
-            }
+        }
+        // Once the final frame has been fully consumed, clear it so a later read does not
+        // replay the last frame indefinitely while the queue is empty.
+        if (position >= frameSamples && next == null) {
+            current = null
+            position = 0.0
         }
         return result
     }
