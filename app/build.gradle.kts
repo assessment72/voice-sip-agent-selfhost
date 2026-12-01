@@ -64,6 +64,7 @@ android {
 
 dependencies {
     implementation(project(":voice-api"))
+    implementation(project(":audio-engine"))
     implementation(project(":sip"))
     implementation(project(":gateway"))
     implementation(project(":telephony"))
