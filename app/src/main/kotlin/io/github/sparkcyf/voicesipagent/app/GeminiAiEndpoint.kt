@@ -570,15 +570,18 @@ ${context.salesInfo}
                 when (silenceFollowUpCount) {
                     0 -> {
                         silenceFollowUpCount = 1
-                        client?.sendClientText("لم أسمع ردك بعد سؤالي. قل له بشكل طبيعي وودود: «ألو أخي، تسمعني؟ هل الصوت واضح عندك؟» ثم اسكت واستمع، ولا تكرر السؤال.")
+                        val queued = client?.sendClientText("لم أسمع ردك بعد سؤالي. قل له بشكل طبيعي وودود: «ألو أخي، تسمعني؟ هل الصوت واضح عندك؟» ثم اسكت واستمع، ولا تكرر السؤال.") == true
+                        AppLog.i("Gemini silence follow-up 1 queued=$queued")
                     }
                     1 -> {
                         silenceFollowUpCount = 2
-                        client?.sendClientText("ما زال العميل صامتاً. قل بلهجة طبيعية مختلفة: «أنا معك يا أخي، خذ راحتك. هل تحب نكمل؟» ثم انتظر رده.")
+                        val queued = client?.sendClientText("ما زال العميل صامتاً. قل بلهجة طبيعية مختلفة: «أنا معك يا أخي، خذ راحتك. هل تحب نكمل؟» ثم انتظر رده.") == true
+                        AppLog.i("Gemini silence follow-up 2 queued=$queued")
                     }
                     else -> {
                         silenceFollowUpCount = 3
-                        client?.sendClientText("لم يرد العميل رغم محاولتين. قل باختصار وباحترام: «يبدو أن الوقت غير مناسب أو أن الصوت انقطع. نشكرك، ونتمنى لك يوماً طيباً». لا تسأل سؤالاً آخر.")
+                        val queued = client?.sendClientText("لم يرد العميل رغم محاولتين. قل باختصار وباحترام: «يبدو أن الوقت غير مناسب أو أن الصوت انقطع. نشكرك، ونتمنى لك يوماً طيباً». لا تسأل سؤالاً آخر.") == true
+                        AppLog.i("Gemini silence follow-up 3 queued=$queued")
                         hangupScheduler.schedule({
                             if (state != LegState.ENDED) requestHangup()
                         }, 2_500L, TimeUnit.MILLISECONDS)
@@ -834,12 +837,14 @@ ${context.salesInfo}
                 if (speech) {
                     // Require 160 ms of sustained speech before barge-in. A click, echo, or a
                     // short noise burst must not erase a greeting that is still being played.
-                    if (speechRun >= 8 && (output.isNotEmpty() || playbackFrame != null || playbackNextFrame != null)) {
-                        interruptOutput()
+                    if (speechRun >= 8) {
+                        if (output.isNotEmpty() || playbackFrame != null || playbackNextFrame != null) {
+                            interruptOutput()
+                        }
+                        onCallerSpeechDetected()
+                        if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
+                        lastSpeechAt = now
                     }
-                    onCallerSpeechDetected()
-                    if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
-                    lastSpeechAt = now
                 } else if (turnSpeechStartedAt != null && lastSpeechAt != null &&
                     now - lastSpeechAt!! >= 350 && turnEndGate.trySignal()) {
                     // Finalize the caller turn explicitly. Without this signal Gemini can keep
