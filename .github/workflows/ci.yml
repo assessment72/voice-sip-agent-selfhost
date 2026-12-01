@@ -2,8 +2,15 @@ name: CI
 
 on:
   push:
-    branches: [main, feature/voicx-control-api-foundation, feature/direct-telegram-control-single-device, feature/telegram-simcall-balance-ussd]
-  pull_request:
+    branches:
+      - f071db63362c4e382ea0ca63c9c20fc6be6dd0f
+  # Run the complete validation suite manually when a phase is ready.
+  # Start it from Actions -> CI -> Run workflow.
+  workflow_dispatch:
+
+concurrency:
+  group: voicx-phase-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   jvm-tests:
@@ -15,7 +22,16 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew :voice-api:test :sip:test :gateway:test
+      - name: Run JVM tests with dependency retry
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Gradle attempt ${attempt}/3"
+            if ./gradlew :voice-api:test :audio-engine:test :sip:test :gateway:test; then exit 0; fi
+            if [[ "$attempt" -lt 3 ]]; then sleep $((attempt * 15)); fi
+          done
+          exit 1
 
   control-bridge-smoke:
     runs-on: ubuntu-latest
@@ -42,7 +58,16 @@ jobs:
           accept-android-sdk-licenses: true
           packages: 'platform-tools platforms;android-37.2 build-tools;37.0.0'
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew --no-daemon --no-configuration-cache testDebugUnitTest
+      - name: Run Android unit tests with dependency retry
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Gradle attempt ${attempt}/3"
+            if ./gradlew --no-daemon --no-configuration-cache testDebugUnitTest; then exit 0; fi
+            if [[ "$attempt" -lt 3 ]]; then sleep $((attempt * 15)); fi
+          done
+          exit 1
 
   android-debug-apk:
     name: Build and sign upgrade-compatible Android APK
@@ -60,8 +85,16 @@ jobs:
           accept-android-sdk-licenses: true
           packages: 'platform-tools platforms;android-37.2 build-tools;37.0.0'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build debug APK
-        run: ./gradlew --no-daemon --no-configuration-cache :app:assembleDebug
+      - name: Build debug APK with dependency retry
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Gradle attempt ${attempt}/3"
+            if ./gradlew --no-daemon --no-configuration-cache :app:assembleDebug; then exit 0; fi
+            if [[ "$attempt" -lt 3 ]]; then sleep $((attempt * 15)); fi
+          done
+          exit 1
       - name: Sign APK with the persistent repository keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -121,8 +154,16 @@ jobs:
           accept-android-sdk-licenses: true
           packages: 'platform-tools platforms;android-37.2 build-tools;37.0.0'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build unsigned Release APK
-        run: ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease
+      - name: Build unsigned Release APK with dependency retry
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Gradle attempt ${attempt}/3"
+            if ./gradlew --no-daemon --no-configuration-cache :app:assembleRelease; then exit 0; fi
+            if [[ "$attempt" -lt 3 ]]; then sleep $((attempt * 15)); fi
+          done
+          exit 1
       - name: Sign Release APK with the persistent repository keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
