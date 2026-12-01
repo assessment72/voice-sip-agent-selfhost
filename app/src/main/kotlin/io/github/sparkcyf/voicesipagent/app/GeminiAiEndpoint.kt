@@ -1,6 +1,11 @@
 package io.github.sparkcyf.voicesipagent.app
 
 import android.os.SystemClock
+import io.github.sparkcyf.voicesipagent.engine.EngineClock
+import io.github.sparkcyf.voicesipagent.engine.ModelTransport
+import io.github.sparkcyf.voicesipagent.engine.RealtimeAudioEngine
+import io.github.sparkcyf.voicesipagent.engine.TransportCapabilities
+import io.github.sparkcyf.voicesipagent.engine.TransportEvents
 import io.github.sparkcyf.voicesipagent.voice.AbstractCallLeg
 import io.github.sparkcyf.voicesipagent.voice.CallEndpoint
 import io.github.sparkcyf.voicesipagent.voice.CallLeg
@@ -14,13 +19,11 @@ import io.github.sparkcyf.voicesipagent.voice.MediaPort
 import io.github.sparkcyf.voicesipagent.voice.Party
 import io.github.sparkcyf.voicesipagent.voice.PcmFormat
 import io.github.sparkcyf.voicesipagent.gateway.MediaBridge
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.sqrt
 
 internal data class AiCallReport(
     val number: String?, val name: String?, val role: String?, val company: String?,
@@ -280,9 +283,10 @@ internal class GeminiAiEndpoint(
         private val requestHangup: () -> Unit,
     ) : AbstractCallLeg(id, "gemini", LegDirection.OUTBOUND, remote, target) {
         companion object { private const val MAX_TRANSCRIPT_CHARS = 24_000 }
+        private val transport = GeminiTransport()
+        private val engine = RealtimeAudioEngine(transport, EngineClock.SYSTEM)
         private val port = AiPort()
         private val started = System.currentTimeMillis()
-        private var client: GeminiLiveClient? = null
         @Volatile private var failureDetail = ""
         private var inputText = ""
         private var outputText = ""
@@ -370,43 +374,7 @@ ${context.salesInfo}
 
         fun start() {
             transition(LegState.PROCEEDING)
-            client = GeminiLiveClient(key(), model(), prompt, port::addOutput,
-                { text ->
-                    inputText = (inputText + " " + text).trim().takeLast(12_000)
-                    appendTranscript("العميل", text)
-                    intentTranscriptBuffer = (intentTranscriptBuffer + " " + text).trim().takeLast(240)
-                    if (state != LegState.ENDED && callerIntentHandled.compareAndSet(false, true)) {
-                        when (VoiceCallIntentDetector.detect(intentTranscriptBuffer)) {
-                            VoiceCallIntent.HANDOFF_TO_EMPLOYEE -> {
-                                if (requestHandoff()) {
-                                    client?.sendClientText("قل للعميل باختصار: سأحولك الآن إلى أحد الموظفين، وابقَ على الخط.")
-                                } else {
-                                    client?.sendClientText("اعتذر للعميل باختصار: لا أستطيع تحويل المكالمة إلى موظف الآن. اسأله إن كان يريد متابعة الحديث معك أو إنهاء المكالمة.")
-                                }
-                            }
-                            VoiceCallIntent.HANG_UP -> {
-                                client?.sendClientText("قل للعميل: شكراً لاتصالك، سعدنا بخدمتك، مع السلامة.")
-                                hangupScheduler.schedule({
-                                    if (state != LegState.ENDED) requestHangup()
-                                }, 1800, TimeUnit.MILLISECONDS)
-                            }
-                            VoiceCallIntent.NONE -> callerIntentHandled.set(false)
-                        }
-                    }
-                },
-                { text ->
-                    outputText = (outputText + " " + text).trim().takeLast(12_000)
-                    appendTranscript("Gemini", text)
-                },
-                { transition(LegState.CONNECTED); publishMedia(port) },
-                { detail ->
-                    failureDetail = detail
-                    AppLog.w("Gemini Live call failed: $detail")
-                    if (state != LegState.ENDED) hangup(HangupCause.NETWORK_ERROR)
-                },
-                { completedTurns.incrementAndGet(); turnCompleteAt = SystemClock.elapsedRealtime(); port.completeTurn() },
-                { port.interruptOutput() })
-            runCatching { client?.connect() }.onFailure {
+            runCatching { engine.start() }.onFailure {
                 failureDetail = "Gemini client setup failed (${it.javaClass.simpleName})"
                 AppLog.w(failureDetail)
                 hangup(HangupCause.INTERNAL_ERROR)
@@ -418,7 +386,8 @@ ${context.salesInfo}
         override fun hangup(cause: HangupCause) {
             if (state == LegState.ENDED) return
             hangupScheduler.shutdownNow()
-            client?.close()
+            engine.stop("call ended")
+            port.syncStats()
             publishMedia(null)
             transition(LegState.ENDED, cause)
             val turnStats = port.responseStats()
@@ -445,16 +414,78 @@ ${context.salesInfo}
         }
 
         fun notifyHandoffFailed() {
-            client?.sendClientText("اعتذر للعميل: الموظف غير متاح حالياً. سأكمل مساعدتك أو يمكنك طلب إنهاء المكالمة.")
+            engine.sendText("اعتذر للعميل: الموظف غير متاح حالياً. سأكمل مساعدتك أو يمكنك طلب إنهاء المكالمة.")
         }
 
         override fun sendDtmf(digit: Char, durationMs: Int) {}
 
+        private inner class GeminiTransport : ModelTransport {
+            override val capabilities = TransportCapabilities(
+                inputRate = 8_000,
+                outputRate = 24_000,
+                serverVad = true,
+                reportsInterruption = true,
+                explicitTurnEnd = true,
+            )
+            private var client: GeminiLiveClient? = null
+            private var events: TransportEvents? = null
+
+            override fun connect(events: TransportEvents) {
+                this.events = events
+                client = GeminiLiveClient(
+                    key(), model(), prompt,
+                    { bytes -> port.onModelAudio(bytes); events.onAudio(bytes) },
+                    { text ->
+                        inputText = (inputText + " " + text).trim().takeLast(12_000)
+                        appendTranscript("العميل", text)
+                        intentTranscriptBuffer = (intentTranscriptBuffer + " " + text).trim().takeLast(240)
+                        if (state != LegState.ENDED && callerIntentHandled.compareAndSet(false, true)) {
+                            when (VoiceCallIntentDetector.detect(intentTranscriptBuffer)) {
+                                VoiceCallIntent.HANDOFF_TO_EMPLOYEE -> {
+                                    if (requestHandoff()) {
+                                        sendText("قل للعميل باختصار: سأحولك الآن إلى أحد الموظفين، وابقَ على الخط.")
+                                    } else {
+                                        sendText("اعتذر للعميل باختصار: لا أستطيع تحويل المكالمة إلى موظف الآن. اسأله إن كان يريد متابعة الحديث معك أو إنهاء المكالمة.")
+                                    }
+                                }
+                                VoiceCallIntent.HANG_UP -> {
+                                    sendText("قل للعميل: شكراً لاتصالك، سعدنا بخدمتك، مع السلامة.")
+                                    hangupScheduler.schedule({
+                                        if (state != LegState.ENDED) requestHangup()
+                                    }, 1800, TimeUnit.MILLISECONDS)
+                                }
+                                VoiceCallIntent.NONE -> callerIntentHandled.set(false)
+                            }
+                        }
+                    },
+                    { text ->
+                        outputText = (outputText + " " + text).trim().takeLast(12_000)
+                        appendTranscript("Gemini", text)
+                    },
+                    { transition(LegState.CONNECTED); publishMedia(port); events.onReady() },
+                    { detail ->
+                        failureDetail = detail
+                        AppLog.w("Gemini Live call failed: $detail")
+                        events.onClosed(detail, retryable = false)
+                        if (state != LegState.ENDED) hangup(HangupCause.NETWORK_ERROR)
+                    },
+                    { completedTurns.incrementAndGet(); turnCompleteAt = SystemClock.elapsedRealtime(); events.onTurnComplete() },
+                    { events.onInterrupted() },
+                )
+                client?.connect()
+            }
+
+            override fun sendAudio(pcm: ByteArray): Boolean = client?.sendPcm8Le(pcm) == true
+            override fun sendText(text: String): Boolean = client?.sendClientText(text) == true
+            override fun endAudioStream(): Boolean = true
+            override fun close(reason: String) {
+                client?.close()
+                client = null
+                events = null
+            }
+        }
+
         private inner class AiPort : MediaPort {
-            // Gemini may deliver spoken output in bursts faster than the 20 ms cellular clock.
-            // A short 2-second queue discarded speech; 20 seconds is still bounded and modest in memory.
-            private val output = ArrayBlockingQueue<ShortArray>(1_000)
-            private val outputBuffer = GeminiPcmOutputBuffer(PcmFormat.NARROWBAND.frameSamples)
             @Volatile var inputFrames = 0L
             @Volatile var inputAttempts = 0L
             @Volatile var inputSendFailures = 0L
@@ -471,94 +502,83 @@ ${context.salesInfo}
             @Volatile var lastSpeechEndAt: Long? = null
             private var turnSpeechStartedAt: Long? = null
             private var lastSpeechAt: Long? = null
-            private val turnEndGate = GeminiTurnEndGate()
-            private var noiseFloorRms = 80.0
             private var currentTurnFirstOutputAt: Long? = null
             private val turnResponseLatencies = mutableListOf<Long>()
             private val turnSpeechDurations = mutableListOf<Long>()
             override val format = PcmFormat.NARROWBAND
             override val isClockSource = false
             override fun setClockListener(listener: FrameClockListener?) {}
-            override fun readFrame(): ShortArray = output.poll()?.also {
+
+            override fun readFrame(): ShortArray {
                 outputFrames++
                 if (firstOutputPlayedAt == null) firstOutputPlayedAt = SystemClock.elapsedRealtime()
-            } ?: format.silence()
+                val frame = pendingOutput ?: format.silence()
+                pendingOutput = null
+                return frame
+            }
+
+            private var pendingOutput: ShortArray? = null
+
             @Synchronized override fun writeFrame(frame: ShortArray) {
                 if (openingTurnStarted.compareAndSet(false, true)) {
-                    val queued = client?.sendClientText("ابدأ بتحية قصيرة وطبيعية باللهجة اليمنية الخفيفة. عرّف بنفسك كمساعد مبيعات للديزل دون اختراع اسم شركة، واسأل بلطف إن كان الوقت مناسباً لدقيقة واحدة. إذا قال الشخص إنه مشغول فلا تبدأ الأسئلة؛ اعرض وقتاً مناسباً للمتابعة أو أنهِ المكالمة باحترام، ثم توقف واستمع.") == true
+                    val queued = engine.sendText("ابدأ بتحية قصيرة وطبيعية باللهجة اليمنية الخفيفة. عرّف بنفسك كمساعد مبيعات للديزل دون اختراع اسم شركة، واسأل بلطف إن كان الوقت مناسباً لدقيقة واحدة. إذا قال الشخص إنه مشغول فلا تبدأ الأسئلة؛ اعرض وقتاً مناسباً للمتابعة أو أنهِ المكالمة باحترام، ثم توقف واستمع.")
                     AppLog.i("Gemini Live call opening turn started=$queued")
                 }
+                val before = engine.stats()
                 val now = SystemClock.elapsedRealtime()
-                if (isSpeechLike(frame)) {
+                val result = engine.processFrame(frame) { output ->
+                    pendingOutput = output
+                    if (firstOutputQueuedAt == null && !resultSilence(output)) firstOutputQueuedAt = now
+                }
+                val after = engine.stats()
+                inputAttempts = after.inputFrames + after.inputSendFailures
+                inputFrames = after.inputFrames
+                inputSendFailures = after.inputSendFailures
+                outputAudioChunks = after.outputChunks
+                outputAudioBytes = after.outputBytes
+                outputDroppedFrames = after.droppedFrames
+                outputQueuePeak = after.playoutPeak
+                if (after.inputFrames > before.inputFrames) {
+                    lastInputSentAt = now
+                    if (firstInputSentAt == null) firstInputSentAt = now
+                }
+                if (result.callerSpeech) {
                     if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
                     lastSpeechAt = now
-                } else if (turnSpeechStartedAt != null && lastSpeechAt != null &&
-                    now - lastSpeechAt!! >= 600 && turnEndGate.trySignal()) {
-                    // Hybrid VAD: preserve automatic server VAD, but finalize promptly after
-                    // a locally detected speech end instead of waiting for the full server window.
+                } else if (turnSpeechStartedAt != null && lastSpeechAt != null && now - lastSpeechAt!! >= 600) {
                     lastSpeechEndAt = lastSpeechAt
-                    // Gemini automaticActivityDetection is enabled in the Live setup.
-                    // Keep this local VAD edge for metrics only; sending audioStreamEnd as
-                    // well would race server VAD and finalize the same utterance twice.
                 }
-                inputAttempts++
-                if (client?.sendPcm8(frame) == true) {
-                    inputFrames++
-                    val sentAt = SystemClock.elapsedRealtime()
-                    lastInputSentAt = sentAt
-                    if (firstInputSentAt == null) firstInputSentAt = sentAt
-                } else inputSendFailures++
             }
-            @Synchronized fun addOutput(bytes24k: ByteArray) {
+
+            private fun resultSilence(frame: ShortArray): Boolean = frame.all { it == 0.toShort() }
+
+            @Synchronized fun onModelAudio(bytes24k: ByteArray) {
                 val now = SystemClock.elapsedRealtime()
                 if (firstOutputAt == null) firstOutputAt = now
                 if (currentTurnFirstOutputAt == null) {
                     currentTurnFirstOutputAt = now
-                    lastSpeechEndAt?.let { speechEndAt -> turnResponseLatencies += (now - speechEndAt).coerceAtLeast(0) }
-                }
-                outputAudioChunks++
-                outputAudioBytes += bytes24k.size
-                for (frame in outputBuffer.append(bytes24k)) {
-                    if (firstOutputQueuedAt == null) firstOutputQueuedAt = SystemClock.elapsedRealtime()
-                    if (!output.offer(frame)) {
-                        val removed = output.poll()
-                        val added = output.offer(frame)
-                        outputDroppedFrames += (if (removed == null) 0 else 1) + (if (added) 0 else 1)
-                    }
-                    outputQueuePeak = maxOf(outputQueuePeak, output.size)
+                    lastSpeechEndAt?.let { turnResponseLatencies += (now - it).coerceAtLeast(0) }
                 }
             }
+
             @Synchronized fun interruptOutput() {
-                output.clear()
-                outputBuffer.reset()
+                pendingOutput = null
                 currentTurnFirstOutputAt = null
                 val now = SystemClock.elapsedRealtime()
                 if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
                 lastSpeechAt = now
                 AppLog.i("Gemini Live output interrupted by caller speech")
             }
+
             @Synchronized fun completeTurn() {
-                // Pad and queue the last non-frame-aligned audio remainder before stats
-                // are finalized; otherwise a short final chunk has no queue/play timestamp.
-                for (frame in outputBuffer.flushPadded()) {
-                    if (firstOutputQueuedAt == null) firstOutputQueuedAt = SystemClock.elapsedRealtime()
-                    if (!output.offer(frame)) {
-                        output.poll()
-                        if (!output.offer(frame)) outputDroppedFrames++
-                        else outputDroppedFrames++
-                    }
-                    outputQueuePeak = maxOf(outputQueuePeak, output.size)
-                }
                 currentTurnFirstOutputAt = null
                 val startedAt = turnSpeechStartedAt
                 val speechEndAt = lastSpeechAt
-                if (startedAt != null && speechEndAt != null) {
-                    turnSpeechDurations += (speechEndAt - startedAt + 20).coerceAtLeast(0)
-                }
+                if (startedAt != null && speechEndAt != null) turnSpeechDurations += (speechEndAt - startedAt + 20).coerceAtLeast(0)
                 turnSpeechStartedAt = null
                 lastSpeechAt = null
-                turnEndGate.reset()
             }
+
             @Synchronized fun responseStats(): Triple<Int, Long?, Long?> {
                 val values = turnResponseLatencies.toList()
                 return Triple(values.size, values.lastOrNull(), values.average().takeIf { values.isNotEmpty() }?.toLong())
@@ -568,20 +588,15 @@ ${context.salesInfo}
                 return Pair(values.lastOrNull(), values.average().takeIf { values.isNotEmpty() }?.toLong())
             }
 
-            private fun isSpeechLike(frame: ShortArray): Boolean {
-                if (frame.isEmpty()) return false
-                var sumSquares = 0.0
-                var peak = 0
-                for (sample in frame) {
-                    val amplitude = kotlin.math.abs(sample.toInt())
-                    sumSquares += amplitude.toDouble() * amplitude
-                    if (amplitude > peak) peak = amplitude
-                }
-                val rms = sqrt(sumSquares / frame.size)
-                val threshold = maxOf(220.0, noiseFloorRms * 2.8)
-                val speech = rms >= threshold && peak >= 420
-                if (!speech) noiseFloorRms = noiseFloorRms * 0.98 + rms * 0.02
-                return speech
+            @Synchronized fun syncStats() {
+                val stats = engine.stats()
+                inputAttempts = stats.inputFrames + stats.inputSendFailures
+                inputFrames = stats.inputFrames
+                inputSendFailures = stats.inputSendFailures
+                outputAudioChunks = stats.outputChunks
+                outputAudioBytes = stats.outputBytes
+                outputDroppedFrames = stats.droppedFrames
+                outputQueuePeak = stats.playoutPeak
             }
         }
     }
