@@ -779,6 +779,7 @@ ${context.salesInfo}
             private var lastSpeechAt: Long? = null
             private val turnEndGate = GeminiTurnEndGate()
             private var noiseFloorRms = 80.0
+            private var speechRun = 0
             private var currentTurnFirstOutputAt: Long? = null
             private val turnResponseLatencies = mutableListOf<Long>()
             private val turnSpeechDurations = mutableListOf<Long>()
@@ -824,10 +825,12 @@ ${context.salesInfo}
                 }
                 val now = SystemClock.elapsedRealtime()
                 var endCallerTurn = false
-                if (isSpeechLike(frame)) {
-                    // Barge-in must be immediate. Do not make the caller listen to already queued
-                    // Gemini audio while the server is detecting the interruption.
-                    if (output.isNotEmpty() || playbackFrame != null || playbackNextFrame != null) {
+                val speech = isSpeechLike(frame)
+                speechRun = if (speech) speechRun + 1 else 0
+                if (speech) {
+                    // Require 160 ms of sustained speech before barge-in. A click, echo, or a
+                    // short noise burst must not erase a greeting that is still being played.
+                    if (speechRun >= 8 && (output.isNotEmpty() || playbackFrame != null || playbackNextFrame != null)) {
                         interruptOutput()
                     }
                     onCallerSpeechDetected()
@@ -879,16 +882,18 @@ ${context.salesInfo}
                 }
             }
             @Synchronized fun interruptOutput() {
+                val discarded = output.size + (if (playbackFrame != null) 1 else 0) + (if (playbackNextFrame != null) 1 else 0)
                 output.clear()
                 playbackFrame = null
                 playbackNextFrame = null
                 playbackPosition = 0.0
                 outputBuffer.reset()
                 currentTurnFirstOutputAt = null
+                speechRun = 0
                 val now = SystemClock.elapsedRealtime()
                 if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
                 lastSpeechAt = now
-                AppLog.i("Gemini Live output interrupted by caller speech")
+                AppLog.i("Gemini Live output interrupted by caller speech; discarded=$discarded frames")
             }
             @Synchronized fun completeTurn() {
                 // Pad and queue the last non-frame-aligned audio remainder before stats
