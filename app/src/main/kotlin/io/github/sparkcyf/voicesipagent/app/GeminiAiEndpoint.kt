@@ -622,6 +622,9 @@ ${context.salesInfo}
                     // Gemini can emit punctuation-only partials for noise or an empty turn;
                     // they are not evidence that the caller said something meaningful.
                     if (text.any { it.isLetterOrDigit() }) {
+                        // Transcript arrival is authoritative for short/quiet replies that local
+                        // VAD may not classify as speech (for example نعم، أيوه، أو ครับ).
+                        onCallerSpeechDetected()
                         inputText = (inputText + " " + text).trim().takeLast(12_000)
                         appendTranscript("العميل", text)
                         intentTranscriptBuffer = (intentTranscriptBuffer + " " + text).trim().takeLast(240)
@@ -777,10 +780,10 @@ ${context.salesInfo}
             override fun sendText(text: String): Boolean = client?.sendClientText(text) == true
             override fun endAudioStream(): Boolean = client?.sendAudioStreamEnd() == true
             override fun close(reason: String) { events = null }
-            fun audio(bytes: ByteArray) { events?.onAudio(bytes) }
+            fun audio(bytes: ByteArray) { events?.onAudio(bytes); port.onEngineAudio(bytes) }
             fun ready() { events?.onReady() }
-            fun interrupted() { events?.onInterrupted() }
-            fun turnComplete() { events?.onTurnComplete() }
+            fun interrupted() { port.interruptOutput(); events?.onInterrupted() }
+            fun turnComplete() { port.completeTurn(); events?.onTurnComplete() }
         }
 
         private inner class AiPort : MediaPort {
@@ -824,7 +827,7 @@ ${context.salesInfo}
                 engineOutput?.let { frame ->
                     engineOutput = null
                     outputFrames++
-                    if (firstOutputPlayedAt == null) firstOutputPlayedAt = SystemClock.elapsedRealtime()
+                    if (firstOutputPlayedAt == null && !isSilent(frame)) firstOutputPlayedAt = SystemClock.elapsedRealtime()
                     return frame
                 }
                 if (playbackFrame == null) playbackFrame = output.poll()
@@ -863,7 +866,10 @@ ${context.salesInfo}
                 val now = SystemClock.elapsedRealtime()
                 inputMeter.add(frame)
                 val before = engine.stats()
-                val result = engine.processFrame(frame) { output -> engineOutput = output }
+                val result = engine.processFrame(frame) { output ->
+                    engineOutput = output
+                    if (firstOutputQueuedAt == null && !isSilent(output)) firstOutputQueuedAt = now
+                }
                 val after = engine.stats()
                 inputAttempts = after.inputFrames + after.inputSendFailures
                 inputFrames = after.inputFrames
@@ -884,6 +890,23 @@ ${context.salesInfo}
                     lastSpeechEndAt = lastSpeechAt
                 }
             }
+
+            private fun isSilent(frame: ShortArray): Boolean = frame.all { it == 0.toShort() }
+
+            @Synchronized fun onEngineAudio(bytes24k: ByteArray) {
+                val now = SystemClock.elapsedRealtime()
+                if (firstOutputAt == null) firstOutputAt = now
+                if (currentTurnFirstOutputAt == null) {
+                    currentTurnFirstOutputAt = now
+                    lastSpeechEndAt?.let { end -> turnResponseLatencies += (now - end).coerceAtLeast(0) }
+                }
+                val stats = engine.stats()
+                outputAudioChunks = stats.outputChunks
+                outputAudioBytes = stats.outputBytes
+                outputDroppedFrames = stats.droppedFrames
+                outputQueuePeak = stats.playoutPeak
+            }
+
             @Synchronized fun addOutput(bytes24k: ByteArray) {
                 val now = SystemClock.elapsedRealtime()
                 if (firstOutputAt == null) firstOutputAt = now
