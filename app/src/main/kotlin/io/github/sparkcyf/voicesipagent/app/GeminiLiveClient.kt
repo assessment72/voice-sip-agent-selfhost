@@ -166,14 +166,14 @@ internal class GeminiLiveClient(
         .replace(Regex("https?://\\S+"), "[URL]")
 
     /** Starts the first spoken turn; setupComplete alone does not ask the model to respond. */
-    fun sendClientText(text: String): Boolean {
+    fun sendClientText(text: String, label: String = "client turn"): Boolean {
         val message = JSONObject().put("clientContent", JSONObject()
             .put("turns", org.json.JSONArray().put(JSONObject()
                 .put("role", "user")
                 .put("parts", org.json.JSONArray().put(JSONObject().put("text", text)))))
             .put("turnComplete", true))
         val queued = socket?.send(message.toString()) == true
-        AppLog.i("Gemini Live opening clientContent queued=$queued")
+        AppLog.i("Gemini Live $label clientContent queued=$queued")
         return queued
     }
 
@@ -242,9 +242,9 @@ internal class GeminiLiveClient(
                 .put("model", "models/$model")
                 .put("generationConfig", JSONObject()
                     .put("responseModalities", org.json.JSONArray().put("AUDIO"))
-                    // Keep telephone turns short; long native-audio responses fill the
-                    // cellular playback queue and make the caller speak over stale audio.
-                    .put("maxOutputTokens", 180))
+                    // Do not cap native-audio output tokens: the cap can make Gemini finish
+                    // with turnComplete but no audio parts at all.
+                    )
                 .put("realtimeInputConfig", JSONObject()
                     .put("automaticActivityDetection", JSONObject()
                         .put("disabled", false)

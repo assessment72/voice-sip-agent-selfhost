@@ -26,4 +26,10 @@ class GeminiLiveSetupTest {
         assertTrue(GeminiLiveClient.WRITE_TIMEOUT_SECONDS >= 30L)
         assertTrue(GeminiLiveClient.PING_INTERVAL_SECONDS in 5L..30L)
     }
+
+    @Test fun setupDoesNotCapOutputTokensBecauseThatSilencesNativeAudioTurns() {
+        val generation = setup.getJSONObject("generationConfig")
+        assertFalse(generation.has("maxOutputTokens"))
+        assertEquals("AUDIO", generation.getJSONArray("responseModalities").getString(0))
+    }
 }

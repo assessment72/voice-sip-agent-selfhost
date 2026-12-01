@@ -819,7 +819,7 @@ ${context.salesInfo}
             }
             @Synchronized override fun writeFrame(frame: ShortArray) {
                 if (openingTurnStarted.compareAndSet(false, true)) {
-                    val queued = client?.sendClientText(CallScenarioPolicy.openingTurn(context.direction, context.knownCustomer, openingCustomerContext))== true
+                    val queued = client?.sendClientText(CallScenarioPolicy.openingTurn(context.direction, context.knownCustomer, openingCustomerContext), "opening") == true
                     AppLog.i("Gemini Live call opening turn started=$queued")
                 }
                 val now = SystemClock.elapsedRealtime()
