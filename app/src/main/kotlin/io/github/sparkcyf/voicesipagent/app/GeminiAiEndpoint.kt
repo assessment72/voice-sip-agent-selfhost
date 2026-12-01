@@ -296,7 +296,7 @@ internal class GeminiAiEndpoint(
         }
     }
 
-    /** Opens Gemini only after Telecom confirms the SIM call is connected. */
+    /** Pre-warms Gemini during SIM ringing, then bridges audio once Telecom is connected. */
     @Synchronized fun startOutbound(cellular: CallEndpoint, number: String, caller: Party) {
         check(directCellLeg == null || directCellLeg?.state == LegState.ENDED) { "An outbound call is already active" }
         val callId = "sim-${java.util.UUID.randomUUID()}"
@@ -308,16 +308,6 @@ internal class GeminiAiEndpoint(
         directHandoffCommitted = false
         val watcher = object : CallLeg.Listener {
             override fun onStateChanged(leg: CallLeg, state: LegState) {
-                if (leg === cell && state == LegState.CONNECTED) {
-                    synchronized(this@GeminiAiEndpoint) {
-                        if (directCellLeg === cell && directAiLeg == null && cell.state == LegState.CONNECTED) {
-                            val ai = createAiLeg(callId, number, caller)
-                            directAiLeg = ai
-                            ai.start()
-                            ai.addListener(this)
-                        }
-                    }
-                }
                 if (state == LegState.ENDED) {
                     when (leg) {
                         cell -> {
@@ -343,6 +333,13 @@ internal class GeminiAiEndpoint(
                 if (leg === cell || leg === directAiLeg) connectIfReady(cell, directAiLeg)
             }
         }
+        // Pre-warm Gemini while the cellular leg is still ringing. The opening prompt is
+        // sent as soon as setupComplete arrives, so its audio can be queued before the caller
+        // answers instead of waiting for the first cellular media frame.
+        val ai = createAiLeg(callId, number, caller)
+        directAiLeg = ai
+        ai.addListener(watcher)
+        ai.start()
         cell.addListener(watcher)
         when (cell.state) {
             LegState.CONNECTED -> watcher.onStateChanged(cell, LegState.CONNECTED)
@@ -649,7 +646,7 @@ ${context.salesInfo}
                             val queued = client?.sendClientText(GeminiReconnectPolicy.resumeTurn()) == true
                             AppLog.i("Gemini Live reconnected; resume turn queued=$queued")
                         } else {
-                            transition(LegState.CONNECTED); publishMedia(port)
+                            transition(LegState.CONNECTED); publishMedia(port); startOpeningTurn()
                         }
                     }
                 },
@@ -750,6 +747,16 @@ ${context.salesInfo}
 
         override fun sendDtmf(digit: Char, durationMs: Int) {}
 
+        private fun startOpeningTurn() {
+            if (openingTurnStarted.compareAndSet(false, true)) {
+                val queued = client?.sendClientText(
+                    CallScenarioPolicy.openingTurn(context.direction, context.knownCustomer, openingCustomerContext),
+                    "opening",
+                ) == true
+                AppLog.i("Gemini Live call opening turn started=$queued")
+            }
+        }
+
         private inner class AiPort : MediaPort {
             // Gemini may deliver spoken output in bursts faster than the 20 ms cellular clock.
             // Keep a bounded sub-second queue and discard stale bursts as a group, rather than
@@ -819,10 +826,7 @@ ${context.salesInfo}
                 return result
             }
             @Synchronized override fun writeFrame(frame: ShortArray) {
-                if (openingTurnStarted.compareAndSet(false, true)) {
-                    val queued = client?.sendClientText(CallScenarioPolicy.openingTurn(context.direction, context.knownCustomer, openingCustomerContext), "opening") == true
-                    AppLog.i("Gemini Live call opening turn started=$queued")
-                }
+                startOpeningTurn()
                 val now = SystemClock.elapsedRealtime()
                 var endCallerTurn = false
                 val speech = isSpeechLike(frame)
