@@ -80,6 +80,7 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
+    implementation(libs.mongodb.driver.sync)
     implementation(libs.play.services.auth)
     testImplementation(libs.junit)
     testImplementation(libs.mockito.core)
