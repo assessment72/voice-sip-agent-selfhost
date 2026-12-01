@@ -14,7 +14,7 @@ import io.github.sparkcyf.voicesipagent.voice.LegState
 import io.github.sparkcyf.voicesipagent.voice.MediaPort
 import io.github.sparkcyf.voicesipagent.voice.Party
 import io.github.sparkcyf.voicesipagent.voice.PcmFormat
-import io.github.sparkcyf.voicesipagent.gateway.MediaBridge
+import io.github.sparkcyf.voicesipagent.gateway.AudioRoom
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -203,7 +203,7 @@ internal class GeminiAiEndpoint(
     @Volatile private var handler: ((CallLeg) -> Unit)? = null
     @Volatile private var active: AiLeg? = null
     @Volatile private var context = CallContext()
-    @Volatile private var directBridge: MediaBridge? = null
+    @Volatile private var directRoom: AudioRoom? = null
     @Volatile private var directCellLeg: CallLeg? = null
     @Volatile private var directAiLeg: AiLeg? = null
     @Volatile private var directHumanLeg: CallLeg? = null
@@ -301,7 +301,7 @@ internal class GeminiAiEndpoint(
         check(directCellLeg == null || directCellLeg?.state == LegState.ENDED) { "An outbound call is already active" }
         val callId = "sim-${java.util.UUID.randomUUID()}"
         val cell = cellular.dial(number, caller)
-        directBridge?.stop(); directBridge = null
+        directRoom?.stop(); directRoom = null
         directCellLeg = cell
         directAiLeg = null
         directHumanLeg = null
@@ -381,12 +381,12 @@ internal class GeminiAiEndpoint(
     private fun connectIfReady(cell: CallLeg, ai: CallLeg?) {
         if (ai == null || directHandoffCommitted) return
         if (cell.state == LegState.ENDED || ai.state == LegState.ENDED) {
-            directBridge?.stop(); directBridge = null
+            directRoom?.stop(); directRoom = null
             return
         }
-        if (directBridge == null && cell.state == LegState.CONNECTED && ai.state == LegState.CONNECTED &&
+        if (directRoom == null && cell.state == LegState.CONNECTED && ai.state == LegState.CONNECTED &&
             cell.media != null && ai.media != null) {
-            directBridge = MediaBridge(cell.media!!, ai.media!!).also { it.start() }
+            directRoom = AudioRoom(cell.media!!, ai.media!!).also { it.start() }
         }
     }
 
@@ -395,8 +395,8 @@ internal class GeminiAiEndpoint(
         if (cell.state == LegState.CONNECTED && human.state == LegState.CONNECTED &&
             cell.media != null && human.media != null) {
             directHandoffCommitted = true
-            directBridge?.stop()
-            directBridge = MediaBridge(cell.media!!, human.media!!).also { it.start() }
+            directRoom?.stop()
+            directRoom = AudioRoom(cell.media!!, human.media!!).also { it.start() }
             ai.hangup(HangupCause.CANCELLED)
             AppLog.i("Gemini direct call handed off to SIP employee")
         }
@@ -404,8 +404,8 @@ internal class GeminiAiEndpoint(
 
     private fun clearDirectCall(cell: CallLeg) {
         if (directCellLeg !== cell) return
-        directBridge?.stop()
-        directBridge = null
+        directRoom?.stop()
+        directRoom = null
         directCellLeg = null
         directAiLeg = null
         directHumanLeg = null
