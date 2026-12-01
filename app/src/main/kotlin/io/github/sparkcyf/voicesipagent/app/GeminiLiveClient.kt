@@ -181,11 +181,27 @@ internal class GeminiLiveClient(
     fun sendPcm8(frame: ShortArray): Boolean {
         // Realtime input before setupComplete would precede the setup message on a reconnecting socket.
         if (!setupComplete || closed) return false
-        val bytes = ByteArray(frame.size * 4)
+        val pcm8 = ByteArray(frame.size * 2)
+        frame.forEachIndexed { index, sample ->
+            pcm8[index * 2] = sample.toByte()
+            pcm8[index * 2 + 1] = (sample.toInt() shr 8).toByte()
+        }
+        return sendPcm8Le(pcm8)
+    }
+
+    /** Sends PCM16LE 8 kHz supplied by the model-agnostic realtime audio engine. */
+    fun sendPcm8Le(pcm8Le: ByteArray): Boolean {
+        if (!setupComplete || closed || pcm8Le.size % 2 != 0) return false
+        val bytes = ByteArray(pcm8Le.size * 2)
         var p = 0
-        for (i in frame.indices) {
-            val current = frame[i].toInt()
-            val next = if (i + 1 < frame.size) frame[i + 1].toInt() else current
+        val samples = pcm8Le.size / 2
+        for (i in 0 until samples) {
+            val offset = i * 2
+            val current = (pcm8Le[offset + 1].toInt() shl 8) or (pcm8Le[offset].toInt() and 0xff)
+            val next = if (i + 1 < samples) {
+                val nextOffset = offset + 2
+                (pcm8Le[nextOffset + 1].toInt() shl 8) or (pcm8Le[nextOffset].toInt() and 0xff)
+            } else current
             bytes[p++] = current.toByte()
             bytes[p++] = (current shr 8).toByte()
             val interpolated = (current + next) / 2

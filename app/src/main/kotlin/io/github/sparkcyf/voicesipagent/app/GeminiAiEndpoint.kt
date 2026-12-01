@@ -1,6 +1,11 @@
 package io.github.sparkcyf.voicesipagent.app
 
 import android.os.SystemClock
+import io.github.sparkcyf.voicesipagent.engine.EngineClock
+import io.github.sparkcyf.voicesipagent.engine.ModelTransport
+import io.github.sparkcyf.voicesipagent.engine.RealtimeAudioEngine
+import io.github.sparkcyf.voicesipagent.engine.TransportCapabilities
+import io.github.sparkcyf.voicesipagent.engine.TransportEvents
 import io.github.sparkcyf.voicesipagent.voice.AbstractCallLeg
 import io.github.sparkcyf.voicesipagent.voice.CallEndpoint
 import io.github.sparkcyf.voicesipagent.voice.CallLeg
@@ -427,6 +432,8 @@ internal class GeminiAiEndpoint(
         private val port = AiPort()
         private val started = System.currentTimeMillis()
         private var client: GeminiLiveClient? = null
+        private val transport = GeminiModelTransport()
+        private val engine = RealtimeAudioEngine(transport, EngineClock.SYSTEM)
         @Volatile private var failureDetail = ""
         private var inputText = ""
         private var outputText = ""
@@ -599,6 +606,7 @@ ${context.salesInfo}
 
         fun start() {
             transition(LegState.PROCEEDING)
+            engine.start()
             client = createClient(prompt, resuming = false)
             runCatching { client?.connect() }.onFailure {
                 failureDetail = "Gemini client setup failed (${it.javaClass.simpleName})"
@@ -609,7 +617,7 @@ ${context.salesInfo}
 
         private fun createClient(instructions: String, resuming: Boolean): GeminiLiveClient {
             val gen = generation.incrementAndGet()
-            return GeminiLiveClient(key(), model(), instructions, port::addOutput,
+            return GeminiLiveClient(key(), model(), instructions, transport::audio,
                 { text ->
                     // Gemini can emit punctuation-only partials for noise or an empty turn;
                     // they are not evidence that the caller said something meaningful.
@@ -649,7 +657,7 @@ ${context.salesInfo}
                             val queued = client?.sendClientText(GeminiReconnectPolicy.resumeTurn()) == true
                             AppLog.i("Gemini Live reconnected; resume turn queued=$queued")
                         } else {
-                            transition(LegState.CONNECTED); publishMedia(port); startOpeningTurn()
+                        transition(LegState.CONNECTED); publishMedia(port); startOpeningTurn(); transport.ready()
                         }
                     }
                 },
@@ -669,10 +677,10 @@ ${context.salesInfo}
                 {
                     completedTurns.incrementAndGet()
                     turnCompleteAt = SystemClock.elapsedRealtime()
-                    port.completeTurn()
+                    transport.turnComplete()
                     scheduleCallerSilenceRecovery()
                 },
-                { port.interruptOutput() })
+                { transport.interrupted() })
         }
 
         /** Drops the dead socket and opens a fresh session; the phone call itself stays up. */
@@ -709,6 +717,7 @@ ${context.salesInfo}
         override fun hangup(cause: HangupCause) {
             if (state == LegState.ENDED) return
             hangupScheduler.shutdownNow()
+            engine.stop("call ended")
             val finalQueuePeak = maxOf(priorQueuePeak, client?.peakQueueBytes ?: 0L)
             val finalBacklogDrops = priorBacklogDrops + (client?.backlogDrops ?: 0L)
             client?.close()
@@ -760,6 +769,20 @@ ${context.salesInfo}
             }
         }
 
+        private inner class GeminiModelTransport : ModelTransport {
+            override val capabilities = TransportCapabilities(8_000, 24_000, true, true, true)
+            private var events: TransportEvents? = null
+            override fun connect(events: TransportEvents) { this.events = events }
+            override fun sendAudio(pcm: ByteArray): Boolean = client?.sendPcm8Le(pcm) == true
+            override fun sendText(text: String): Boolean = client?.sendClientText(text) == true
+            override fun endAudioStream(): Boolean = client?.sendAudioStreamEnd() == true
+            override fun close(reason: String) { events = null }
+            fun audio(bytes: ByteArray) { events?.onAudio(bytes) }
+            fun ready() { events?.onReady() }
+            fun interrupted() { events?.onInterrupted() }
+            fun turnComplete() { events?.onTurnComplete() }
+        }
+
         private inner class AiPort : MediaPort {
             // Gemini may deliver spoken output in bursts faster than the 20 ms cellular clock.
             // Keep a bounded sub-second queue and discard stale bursts as a group, rather than
@@ -770,6 +793,7 @@ ${context.salesInfo}
             private var playbackFrame: ShortArray? = null
             private var playbackNextFrame: ShortArray? = null
             private var playbackPosition = 0.0
+            private var engineOutput: ShortArray? = null
             @Volatile var inputFrames = 0L
             val inputMeter = AudioLevelMeter()
             @Volatile var inputAttempts = 0L
@@ -797,6 +821,12 @@ ${context.salesInfo}
             override val isClockSource = false
             override fun setClockListener(listener: FrameClockListener?) {}
             @Synchronized override fun readFrame(): ShortArray {
+                engineOutput?.let { frame ->
+                    engineOutput = null
+                    outputFrames++
+                    if (firstOutputPlayedAt == null) firstOutputPlayedAt = SystemClock.elapsedRealtime()
+                    return frame
+                }
                 if (playbackFrame == null) playbackFrame = output.poll()
                 if (playbackNextFrame == null) playbackNextFrame = output.poll()
                 while (playbackPosition >= frameSamples && playbackNextFrame != null) {
@@ -831,39 +861,27 @@ ${context.salesInfo}
             @Synchronized override fun writeFrame(frame: ShortArray) {
                 startOpeningTurn()
                 val now = SystemClock.elapsedRealtime()
-                var endCallerTurn = false
-                val speech = isSpeechLike(frame)
-                speechRun = if (speech) speechRun + 1 else 0
-                if (speech) {
-                    // Require 160 ms of sustained speech before barge-in. A click, echo, or a
-                    // short noise burst must not erase a greeting that is still being played.
-                    if (speechRun >= 8) {
-                        if (output.isNotEmpty() || playbackFrame != null || playbackNextFrame != null) {
-                            interruptOutput()
-                        }
-                        onCallerSpeechDetected()
-                        if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
-                        lastSpeechAt = now
-                    }
-                } else if (turnSpeechStartedAt != null && lastSpeechAt != null &&
-                    now - lastSpeechAt!! >= 350 && turnEndGate.trySignal()) {
-                    // Finalize the caller turn explicitly. Without this signal Gemini can keep
-                    // waiting for a server-side VAD edge that is unreliable on narrowband
-                    // cellular audio, leaving the caller unheard after the opening greeting.
-                    lastSpeechEndAt = lastSpeechAt
-                    endCallerTurn = true
-                }
-                inputAttempts++
                 inputMeter.add(frame)
-                if (client?.sendPcm8(frame) == true) {
-                    inputFrames++
-                    val sentAt = SystemClock.elapsedRealtime()
-                    lastInputSentAt = sentAt
-                    if (firstInputSentAt == null) firstInputSentAt = sentAt
-                } else inputSendFailures++
-                if (endCallerTurn) {
-                    val ended = client?.sendAudioStreamEnd() == true
-                    AppLog.i("Gemini caller audio turn ended locally after final frame: queued=$ended")
+                val before = engine.stats()
+                val result = engine.processFrame(frame) { output -> engineOutput = output }
+                val after = engine.stats()
+                inputAttempts = after.inputFrames + after.inputSendFailures
+                inputFrames = after.inputFrames
+                inputSendFailures = after.inputSendFailures
+                outputAudioChunks = after.outputChunks
+                outputAudioBytes = after.outputBytes
+                outputDroppedFrames = after.droppedFrames
+                outputQueuePeak = after.playoutPeak
+                if (after.inputFrames > before.inputFrames) {
+                    lastInputSentAt = now
+                    if (firstInputSentAt == null) firstInputSentAt = now
+                }
+                if (result.callerSpeech) {
+                    onCallerSpeechDetected()
+                    if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
+                    lastSpeechAt = now
+                } else if (turnSpeechStartedAt != null && lastSpeechAt != null && now - lastSpeechAt!! >= 350) {
+                    lastSpeechEndAt = lastSpeechAt
                 }
             }
             @Synchronized fun addOutput(bytes24k: ByteArray) {
