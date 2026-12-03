@@ -162,15 +162,50 @@ internal class GeminiLiveClient(
         if (modelTurn != null) onServerEvidence("model_turn", null)
         val parts = modelTurn?.optJSONArray("parts")
         if (parts != null) {
+            var textParts = 0
+            var inlineDataParts = 0
+            var audioParts = 0
+            var nonAudioInlineParts = 0
+            var invalidAudioParts = 0
+            var decodedAudioBytes = 0L
             for (i in 0 until parts.length()) {
-                val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
-                val data = inline.optString("data")
-                if (data.isNotBlank()) {
-                    val audio = java.util.Base64.getDecoder().decode(data)
-                    onServerEvidence("output_audio_chunk", "bytes=${audio.size}")
-                    onAudio24k(audio)
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optString("text").isNotBlank()) textParts++
+                val inline = part.optJSONObject("inlineData")
+                    ?: part.optJSONObject("inline_data")
+                    ?: continue
+                inlineDataParts++
+                val mimeType = (inline.optString("mimeType").ifBlank { inline.optString("mime_type") })
+                    .substringBefore(';').trim().lowercase()
+                if (mimeType.isNotBlank() && !mimeType.startsWith("audio/")) {
+                    nonAudioInlineParts++
+                    continue
                 }
+                val data = inline.optString("data")
+                if (data.isBlank()) {
+                    invalidAudioParts++
+                    continue
+                }
+                val audio = runCatching { java.util.Base64.getDecoder().decode(data) }.getOrElse {
+                    invalidAudioParts++
+                    AppLog.w("Gemini Live audio part base64 decode failed (${it.javaClass.simpleName})")
+                    continue
+                }
+                if (audio.isEmpty()) {
+                    invalidAudioParts++
+                    continue
+                }
+                audioParts++
+                decodedAudioBytes += audio.size
+                onServerEvidence("output_audio_chunk", "bytes=${audio.size} mime=${mimeType.ifBlank { "unknown" }}")
+                onAudio24k(audio)
             }
+            val partSummary = "parts=${parts.length()} textParts=$textParts inlineData=$inlineDataParts audioParts=$audioParts nonAudioInline=$nonAudioInlineParts invalidAudio=$invalidAudioParts audioBytes=$decodedAudioBytes"
+            onServerEvidence("model_turn_parts", partSummary)
+            AppLog.i("Gemini Live modelTurn audio inspection $partSummary")
+        } else {
+            onServerEvidence("model_turn_parts", "parts=missing textParts=0 inlineData=0 audioParts=0 nonAudioInline=0 invalidAudio=0 audioBytes=0")
+            AppLog.w("Gemini Live modelTurn contained no parts array")
         }
         if (content.optBoolean("turnComplete", false)) {
             onServerEvidence("turn_complete", null)
