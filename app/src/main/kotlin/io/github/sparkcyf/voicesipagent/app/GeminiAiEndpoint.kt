@@ -206,7 +206,7 @@ internal data class AiCallReport(
             "AI_CALL_TIMING callId=$id aiPortFirstFrameMs=${aiPortFirstFrameMs ?: "na"} websocketFirstAttemptMs=${websocketFirstAttemptMs ?: "na"} websocketFirstQueuedMs=${websocketFirstQueuedMs ?: "na"} firstInputTranscriptMs=${firstInputTranscriptMs ?: "na"}",
             "AI_CALL_GEMINI_PROOF callId=$id perFrameAck=none voiceActivityEvents=$geminiVoiceActivityEvents lastVoiceActivity=$geminiLastVoiceActivity firstVoiceActivityMs=${geminiFirstVoiceActivityMs ?: "na"} usageMetadataEvents=$geminiUsageMetadataEvents promptTokens=${geminiPromptTokens ?: "na"} audioPromptTokens=${geminiAudioPromptTokens ?: "na"} responseTokens=${geminiResponseTokens ?: "na"} totalTokens=${geminiTotalTokens ?: "na"} firstAudioPromptTokensMs=${geminiFirstAudioPromptTokensMs ?: "na"} inputTranscriptions=$geminiServerInputTranscriptionEvents modelTurns=$geminiServerModelTurnEvents turnCompleteEvents=$geminiServerTurnCompleteEvents",
             "AI_CALL_LEVELS callId=$id inputPeakDbfs=${inputPeakDbfs ?: "na"} inputRmsDbfs=${inputRmsDbfs ?: "na"} nearSilent=$inputSilentFrames/$inputMeasuredFrames uplinkQueuePeakBytes=$uplinkQueuePeakBytes uplinkBacklogDrops=$uplinkBacklogDrops simPeak=$simUplinkPeak simRms=${simUplinkRms ?: "na"}",
-            "AI_CALL_OUTPUT callId=$id audioChunks=$outputAudioChunks audioBytes=$outputAudioBytes framesReturned=$outputFrames dropped=$outputDroppedFrames queuePeak=$outputQueuePeak/$MAX_PLAYOUT_FRAMES simRoute=$simAudioRoute",
+            "AI_CALL_OUTPUT callId=$id audioChunks=$outputAudioChunks audioBytes=$outputAudioBytes nonSilentFrames=$outputFrames readFrames=$outputReadFrames dropped=$outputDroppedFrames queuePeak=$outputQueuePeak/$MAX_PLAYOUT_FRAMES simRoute=$simAudioRoute",
         )
     }
 
@@ -231,7 +231,7 @@ internal data class AiCallReport(
         appendLine("إشارات Gemini الخادمية (ليست إقراراً لكل إطار): setup=$geminiServerSetupEvents؛ serverContent=$geminiServerContentMessages؛ speechState=$geminiServerSpeechStateEvents آخرها $geminiServerLastSpeechState؛ تفريغ نهائي=$geminiServerInputTranscriptionEvents؛ تفريغ مرحلي=$geminiServerInterimTranscriptionEvents؛ modelTurn=$geminiServerModelTurnEvents؛ تفريغ خرج=$geminiServerOutputTranscriptionEvents؛ دفعات صوت خرج=$geminiServerOutputAudioChunks؛ turnComplete=$geminiServerTurnCompleteEvents")
         appendLine("الدليل الأقوى من Gemini: voiceActivity=$geminiVoiceActivityEvents آخرها $geminiLastVoiceActivity؛ usageMetadata events=$geminiUsageMetadataEvents؛ prompt audio tokens=${geminiAudioPromptTokens ?: "غير متاح"} من إجمالي prompt tokens=${geminiPromptTokens ?: "غير متاح"}؛ أول ظهور لرموز الصوت=${geminiFirstAudioPromptTokensMs?.let { "$it مللي ثانية" } ?: "غير متاح"}")
         appendLine("أول دليل خادمي منذ بدء المكالمة: speechState=${geminiServerFirstSpeechStateMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ تفريغ=${geminiServerFirstInputTranscriptionMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ modelTurn=${geminiServerFirstModelTurnMs?.let { "$it مللي ثانية" } ?: "غير متاح"}")
-        appendLine("استقبال صوت Gemini: ${outputFrames > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار مشغّل)")
+        appendLine("استقبال صوت Gemini: ${outputAudioChunks > 0 && outputAudioBytes > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار صوت غير صامت؛ ${outputReadFrames} إطار منفذ إجمالي)")
         appendLine("SIM uplink المقاس عند منفذ PCM: $simUplinkFrames إطار؛ الذروة $simUplinkPeak؛ RMS ${simUplinkRms?.let { "%.1f".format(it) } ?: "غير متاح"}")
         appendLine("SIM downlink المقاس عند منفذ PCM: $simDownlinkFrames إطار؛ مسار الصوت: $simAudioRoute")
         appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء للطابور منخفض التأخير: ${outputQueuePeak}/$MAX_PLAYOUT_FRAMES")
@@ -926,6 +926,7 @@ ${context.salesInfo}
                 websocketFirstQueuedMs = transport.firstPcmQueuedMs.get().takeIf { it >= 0L },
                 firstInputTranscriptMs = firstInputTranscriptMs.get().takeIf { it >= 0L },
                 setupCompletedAfterStartMs = setupCompletedAfterStartMs,
+                outputReadFrames = port.outputReadFrames,
                 geminiServerSetupEvents = geminiServerSetupEvents.get(),
                 geminiServerContentMessages = geminiServerContentMessages.get(),
                 geminiServerSpeechStateEvents = geminiServerSpeechStateEvents.get(),
@@ -1028,6 +1029,7 @@ ${context.salesInfo}
             @Volatile var inputAttempts = 0L
             @Volatile var inputSendFailures = 0L
             @Volatile var outputFrames = 0L
+            @Volatile var outputReadFrames = 0L
             @Volatile var outputAudioChunks = 0L
             @Volatile var outputAudioBytes = 0L
             @Volatile var outputDroppedFrames = 0L
@@ -1052,8 +1054,11 @@ ${context.salesInfo}
             @Synchronized override fun readFrame(): ShortArray {
                 engineOutput?.let { frame ->
                     engineOutput = null
-                    outputFrames++
-                    if (firstOutputPlayedAt == null && !isSilent(frame)) firstOutputPlayedAt = SystemClock.elapsedRealtime()
+                    outputReadFrames++
+                    if (!isSilent(frame)) {
+                        outputFrames++
+                        if (firstOutputPlayedAt == null) firstOutputPlayedAt = SystemClock.elapsedRealtime()
+                    }
                     audioRecorder?.geminiFrame(frame, SystemClock.elapsedRealtimeNanos())
                     return frame
                 }
@@ -1064,7 +1069,10 @@ ${context.salesInfo}
                     playbackFrame = playbackNextFrame
                     playbackNextFrame = output.poll()
                 }
-                if (playbackFrame == null) return format.silence()
+                if (playbackFrame == null) {
+                    outputReadFrames++
+                    return format.silence()
+                }
                 val result = ShortArray(frameSamples)
                 val rate = engine.currentPlaybackRate().coerceIn(0.80, 1.25)
                 for (i in result.indices) {
@@ -1084,8 +1092,11 @@ ${context.salesInfo}
                         playbackNextFrame = output.poll()
                     }
                 }
-                outputFrames++
-                if (firstOutputPlayedAt == null) firstOutputPlayedAt = SystemClock.elapsedRealtime()
+                outputReadFrames++
+                if (!isSilent(result)) {
+                    outputFrames++
+                    if (firstOutputPlayedAt == null) firstOutputPlayedAt = SystemClock.elapsedRealtime()
+                }
                 audioRecorder?.geminiFrame(result, SystemClock.elapsedRealtimeNanos())
                 return result
             }
