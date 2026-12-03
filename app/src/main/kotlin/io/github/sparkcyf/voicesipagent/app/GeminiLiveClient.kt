@@ -253,11 +253,16 @@ internal class GeminiLiveClient(
          * Start detection is therefore HIGH; turn ends are still finalized by the app's local VAD
          * via audioStreamEnd, with END sensitivity left LOW to avoid cutting the caller off.
          */
-        fun buildSetup(model: String, instructions: String): JSONObject = JSONObject()
+        const val DEFAULT_VOICE_NAME = "Charon"
+
+        fun buildSetup(model: String, instructions: String, voiceName: String = DEFAULT_VOICE_NAME): JSONObject = JSONObject()
             .put("setup", JSONObject()
                 .put("model", "models/$model")
                 .put("generationConfig", JSONObject()
                     .put("responseModalities", org.json.JSONArray().put("AUDIO"))
+                    .put("speechConfig", JSONObject()
+                        .put("voiceConfig", JSONObject()
+                            .put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName))))
                     // Do not cap native-audio output tokens: the cap can make Gemini finish
                     // with turnComplete but no audio parts at all.
                     )

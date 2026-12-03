@@ -22,6 +22,12 @@ class SalesPersonaPolicyTest {
         assertTrue(text.contains("دون فرض لهجة مسبقة"))
     }
 
+    @Test fun framesTheAssistantAsAConsultativeFuelAdvisorWithNaturalPhoneVoice() {
+        assertTrue(text.contains("مستشار توريد وقود للشركات"))
+        assertTrue(text.contains("صوتاً عربياً رجولياً طبيعياً"))
+        assertTrue(text.contains("لا تدّع أنك إنسان"))
+    }
+
     @Test fun doesNotEncouragePressureTactics() {
         assertFalse(text.contains("أقنعه"))
         assertFalse(text.contains("اضغط عليه"))

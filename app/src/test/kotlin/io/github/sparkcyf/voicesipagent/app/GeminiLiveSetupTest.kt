@@ -32,4 +32,16 @@ class GeminiLiveSetupTest {
         assertFalse(generation.has("maxOutputTokens"))
         assertEquals("AUDIO", generation.getJSONArray("responseModalities").getString(0))
     }
+
+    @Test fun setupSelectsCharonWithoutChangingGeminiLiveOrSystemInstructions() {
+        val configured = GeminiLiveClient.buildSetup("gemini-test-model", "sales persona")
+            .getJSONObject("setup")
+        val generation = configured.getJSONObject("generationConfig")
+        assertEquals("models/gemini-test-model", configured.getString("model"))
+        assertEquals("AUDIO", generation.getJSONArray("responseModalities").getString(0))
+        assertEquals("Charon", generation.getJSONObject("speechConfig")
+            .getJSONObject("voiceConfig").getJSONObject("prebuiltVoiceConfig").getString("voiceName"))
+        assertEquals("sales persona", configured.getJSONObject("systemInstruction")
+            .getJSONArray("parts").getJSONObject(0).getString("text"))
+    }
 }
