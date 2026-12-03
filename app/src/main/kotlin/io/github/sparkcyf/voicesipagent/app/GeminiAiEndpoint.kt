@@ -27,6 +27,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 import kotlin.math.roundToInt
 import okhttp3.MediaType.Companion.toMediaType
@@ -153,7 +154,56 @@ internal data class AiCallReport(
     val audioSyncStartElapsedNanos: Long = 0L,
     val audioSampleRate: Int = 0,
     val audioDroppedFrames: Long = 0L,
+    val aiPortInputFrames: Long = 0L,
+    val websocketPcmSendAttempts: Long = 0L,
+    val websocketPcmQueuedFrames: Long = 0L,
+    val websocketPcmNotSetupFrames: Long = 0L,
+    val websocketPcmClosedFrames: Long = 0L,
+    val websocketPcmNoSocketFrames: Long = 0L,
+    val websocketPcmInvalidFrames: Long = 0L,
+    val websocketPcmBacklogDroppedFrames: Long = 0L,
+    val websocketPcmSocketRejectedFrames: Long = 0L,
+    /** Monotonic milliseconds since call start; OkHttp queue acceptance is not a server ACK. */
+    val aiPortFirstFrameMs: Long? = null,
+    val websocketFirstAttemptMs: Long? = null,
+    val websocketFirstQueuedMs: Long? = null,
+    val firstInputTranscriptMs: Long? = null,
+    val setupCompletedAfterStartMs: Long? = null,
+    /** Gemini-origin evidence counters; these are distinct from local WebSocket queue acceptance. */
+    val geminiServerSetupEvents: Long = 0,
+    val geminiServerContentMessages: Long = 0,
+    val geminiServerSpeechStateEvents: Long = 0,
+    val geminiServerInputTranscriptionEvents: Long = 0,
+    val geminiServerInterimTranscriptionEvents: Long = 0,
+    val geminiServerModelTurnEvents: Long = 0,
+    val geminiServerOutputTranscriptionEvents: Long = 0,
+    val geminiServerOutputAudioChunks: Long = 0,
+    val geminiServerTurnCompleteEvents: Long = 0,
+    val geminiServerLastSpeechState: String = "na",
+    val geminiServerFirstSpeechStateMs: Long? = null,
+    val geminiServerFirstInputTranscriptionMs: Long? = null,
+    val geminiServerFirstModelTurnMs: Long? = null,
 ) {
+    /** Builds privacy-conscious final log lines without phone numbers, names, or transcript text. */
+    internal fun finalLogLines(): List<String> {
+        val durationMs = (endedAt - startedAt).coerceAtLeast(0L)
+        val safeDetail = failureDetail.replace(Regex("[\\r\\n]+"), " ").take(240).ifBlank { "none" }
+        val id = callId.ifBlank { "unknown" }
+        return listOf(
+            "AI_CALL_FINAL callId=$id cause=${cause ?: HangupCause.NORMAL} durationMs=$durationMs setupMs=${geminiSetupMs ?: "na"} setupAfterStartMs=${setupCompletedAfterStartMs ?: "na"} detail=$safeDetail",
+            "AI_CALL_INPUT callId=$id simDownlinkFrames=$simDownlinkFrames simUplinkFrames=$simUplinkFrames simRoute=$simAudioRoute aiPortFrames=$aiPortInputFrames pcmAttempts=$websocketPcmSendAttempts pcmQueuedLocal=$websocketPcmQueuedFrames inputAccepted=$inputFrames inputSendFailures=$inputSendFailures",
+            "AI_CALL_PCM_REJECTS callId=$id notSetup=$websocketPcmNotSetupFrames closed=$websocketPcmClosedFrames noSocket=$websocketPcmNoSocketFrames invalid=$websocketPcmInvalidFrames backlog=$websocketPcmBacklogDroppedFrames socketRejected=$websocketPcmSocketRejectedFrames",
+            "AI_CALL_TIMING callId=$id aiPortFirstFrameMs=${aiPortFirstFrameMs ?: "na"} websocketFirstAttemptMs=${websocketFirstAttemptMs ?: "na"} websocketFirstQueuedMs=${websocketFirstQueuedMs ?: "na"} firstInputTranscriptMs=${firstInputTranscriptMs ?: "na"}",
+            "AI_CALL_GEMINI_EVIDENCE callId=$id perFrameAck=none setupEvents=$geminiServerSetupEvents serverContent=$geminiServerContentMessages speechStateEvents=$geminiServerSpeechStateEvents lastSpeechState=$geminiServerLastSpeechState inputTranscriptions=$geminiServerInputTranscriptionEvents interimTranscriptions=$geminiServerInterimTranscriptionEvents modelTurns=$geminiServerModelTurnEvents outputTranscriptions=$geminiServerOutputTranscriptionEvents outputAudioChunks=$geminiServerOutputAudioChunks turnCompleteEvents=$geminiServerTurnCompleteEvents firstSpeechStateMs=${geminiServerFirstSpeechStateMs ?: "na"} firstInputTranscriptionMs=${geminiServerFirstInputTranscriptionMs ?: "na"} firstModelTurnMs=${geminiServerFirstModelTurnMs ?: "na"}",
+            "AI_CALL_LEVELS callId=$id inputPeakDbfs=${inputPeakDbfs ?: "na"} inputRmsDbfs=${inputRmsDbfs ?: "na"} nearSilent=$inputSilentFrames/$inputMeasuredFrames uplinkQueuePeakBytes=$uplinkQueuePeakBytes uplinkBacklogDrops=$uplinkBacklogDrops simPeak=$simUplinkPeak simRms=${simUplinkRms ?: "na"}",
+            "AI_CALL_OUTPUT callId=$id audioChunks=$outputAudioChunks audioBytes=$outputAudioBytes framesReturned=$outputFrames dropped=$outputDroppedFrames queuePeak=$outputQueuePeak/$MAX_OUTPUT_QUEUE_FRAMES simRoute=$simAudioRoute",
+        )
+    }
+
+    internal fun logFinalReport() {
+        finalLogLines().forEach { AppLog.i(it) }
+    }
+
     fun telegramMessages(): List<String> {
         val summary = buildString {
         appendLine("تقرير مكالمة الذكاء الاصطناعي · callId=${callId.ifBlank { "غير متاح" }}")
@@ -165,6 +215,11 @@ internal data class AiCallReport(
         appendLine("النتيجة: ${cause ?: HangupCause.NORMAL}")
         if (failureDetail.isNotBlank()) appendLine("تفصيل الاتصال: ${failureDetail.take(240)}")
         appendLine("التقاط وإرسال الصوت: ${inputFrames > 0} (${inputFrames} إطار قُبل من ${inputAttempts}؛ فشل الإرسال: ${inputSendFailures})")
+        appendLine("إطارات وصلت إلى AiPort: $aiPortInputFrames؛ محاولات PCM إلى WebSocket: $websocketPcmSendAttempts؛ قُبلت محلياً في طابور OkHttp: $websocketPcmQueuedFrames (ليس تأكيد استلام من Gemini)")
+        appendLine("أسباب رفض PCM: قبل الإعداد $websocketPcmNotSetupFrames؛ جلسة مغلقة $websocketPcmClosedFrames؛ لا يوجد مقبس $websocketPcmNoSocketFrames؛ صيغة غير صالحة $websocketPcmInvalidFrames؛ تراكم $websocketPcmBacklogDroppedFrames؛ رفض المقبس $websocketPcmSocketRejectedFrames")
+        appendLine("الأزمنة منذ بدء المكالمة: أول إطار AiPort=${aiPortFirstFrameMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ أول محاولة WebSocket=${websocketFirstAttemptMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ أول قبول محلي=${websocketFirstQueuedMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ أول تفريغ دخل=${firstInputTranscriptMs?.let { "$it مللي ثانية" } ?: "غير متاح"}")
+        appendLine("إشارات Gemini الخادمية (ليست إقراراً لكل إطار): setup=$geminiServerSetupEvents؛ serverContent=$geminiServerContentMessages؛ speechState=$geminiServerSpeechStateEvents آخرها $geminiServerLastSpeechState؛ تفريغ نهائي=$geminiServerInputTranscriptionEvents؛ تفريغ مرحلي=$geminiServerInterimTranscriptionEvents؛ modelTurn=$geminiServerModelTurnEvents؛ تفريغ خرج=$geminiServerOutputTranscriptionEvents؛ دفعات صوت خرج=$geminiServerOutputAudioChunks؛ turnComplete=$geminiServerTurnCompleteEvents")
+        appendLine("أول دليل خادمي منذ بدء المكالمة: speechState=${geminiServerFirstSpeechStateMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ تفريغ=${geminiServerFirstInputTranscriptionMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ modelTurn=${geminiServerFirstModelTurnMs?.let { "$it مللي ثانية" } ?: "غير متاح"}")
         appendLine("استقبال صوت Gemini: ${outputFrames > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار مشغّل)")
         appendLine("SIM uplink المقاس عند منفذ PCM: $simUplinkFrames إطار؛ الذروة $simUplinkPeak؛ RMS ${simUplinkRms?.let { "%.1f".format(it) } ?: "غير متاح"}")
         appendLine("SIM downlink المقاس عند منفذ PCM: $simDownlinkFrames إطار؛ مسار الصوت: $simAudioRoute")
@@ -323,13 +378,13 @@ internal class GeminiAiEndpoint(
                 if (state == LegState.ENDED) {
                     when (leg) {
                         cell -> {
-                            if (directAiLeg == null) report(AiCallReport(
+                            if (directAiLeg == null) AiCallReport(
                                 callId = callId, number = number, name = caller.displayName, role = context.role,
                                 company = context.company, startedAt = System.currentTimeMillis(), endedAt = System.currentTimeMillis(),
                                 cause = leg.endCause ?: HangupCause.NETWORK_ERROR,
                                 inputFrames = 0, outputFrames = 0, inputText = "", outputText = "",
                                 failureDetail = listOfNotNull(leg.endCode?.let { "SIP/Telecom code=$it" }, leg.endReason).joinToString(" ").ifBlank { "SIM call ended before answer: ${leg.endCause}" },
-                            ))
+                            ).also { it.logFinalReport(); report(it) }
                             directAiLeg?.takeIf { it.state != LegState.ENDED }?.hangup(leg.endCause ?: HangupCause.NORMAL)
                             directHumanLeg?.takeIf { it.state != LegState.ENDED }?.hangup(HangupCause.CANCELLED)
                             clearDirectCall(cell)
@@ -439,6 +494,24 @@ internal class GeminiAiEndpoint(
             }
         private val port = AiPort()
         private val started = System.currentTimeMillis()
+        private val startedElapsedMs = SystemClock.elapsedRealtime()
+        private val aiPortInputFrames = AtomicLong()
+        private val aiPortFirstFrameMs = AtomicLong(-1L)
+        private val firstInputTranscriptMs = AtomicLong(-1L)
+        private val geminiServerSetupEvents = AtomicLong()
+        private val geminiServerContentMessages = AtomicLong()
+        private val geminiServerSpeechStateEvents = AtomicLong()
+        private val geminiServerInputTranscriptionEvents = AtomicLong()
+        private val geminiServerInterimTranscriptionEvents = AtomicLong()
+        private val geminiServerModelTurnEvents = AtomicLong()
+        private val geminiServerOutputTranscriptionEvents = AtomicLong()
+        private val geminiServerOutputAudioChunks = AtomicLong()
+        private val geminiServerTurnCompleteEvents = AtomicLong()
+        private val geminiServerFirstSpeechStateMs = AtomicLong(-1L)
+        private val geminiServerFirstInputTranscriptionMs = AtomicLong(-1L)
+        private val geminiServerFirstModelTurnMs = AtomicLong(-1L)
+        @Volatile private var geminiServerLastSpeechState = "na"
+        @Volatile private var setupCompletedAfterStartMs: Long? = null
         private var client: GeminiLiveClient? = null
         private val transport = GeminiModelTransport()
         private val engine = RealtimeAudioEngine(transport, EngineClock.SYSTEM)
@@ -462,6 +535,36 @@ internal class GeminiAiEndpoint(
         private val knownName = usableContextValue(context.name)
         private val knownRole = usableContextValue(context.role)
         private val knownCompany = usableContextValue(context.company)
+        private fun recordGeminiServerEvidence(event: String, detail: String?) {
+            val elapsedMs = (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L)
+            when (event) {
+                "setup_complete" -> geminiServerSetupEvents.incrementAndGet()
+                "server_content" -> geminiServerContentMessages.incrementAndGet()
+                "speech_state" -> {
+                    geminiServerSpeechStateEvents.incrementAndGet()
+                    geminiServerFirstSpeechStateMs.compareAndSet(-1L, elapsedMs)
+                    geminiServerLastSpeechState = detail.orEmpty().replace(Regex("[^A-Za-z0-9_=,:.-]"), "_").take(48).ifBlank { "unknown" }
+                }
+                "input_transcription" -> {
+                    geminiServerInputTranscriptionEvents.incrementAndGet()
+                    geminiServerFirstInputTranscriptionMs.compareAndSet(-1L, elapsedMs)
+                }
+                "interim_input_transcription" -> geminiServerInterimTranscriptionEvents.incrementAndGet()
+                "model_turn" -> {
+                    geminiServerModelTurnEvents.incrementAndGet()
+                    geminiServerFirstModelTurnMs.compareAndSet(-1L, elapsedMs)
+                }
+                "output_transcription" -> geminiServerOutputTranscriptionEvents.incrementAndGet()
+                "output_audio_chunk" -> geminiServerOutputAudioChunks.incrementAndGet()
+                "turn_complete" -> geminiServerTurnCompleteEvents.incrementAndGet()
+                else -> return
+            }
+            // Avoid logging every serverContent/audio chunk; final counters retain the exact totals.
+            if (event != "server_content" && event != "output_audio_chunk") {
+                val safeDetail = detail?.replace(Regex("[^A-Za-z0-9_=,:.-]"), "_")?.take(64)
+                AppLog.i("Gemini Live server evidence callId=$id event=$event elapsedMs=$elapsedMs${safeDetail?.let { " detail=$it" } ?: ""}")
+            }
+        }
         private val openingCustomerContext = buildString {
             if (knownName != null) append(" الاسم المعروف للعميل هو: $knownName.")
             if (knownRole != null) append(" الوظيفة المسجلة: $knownRole؛ تحقق منها بلطف ولا تفترض صحتها.")
@@ -627,6 +730,8 @@ ${context.salesInfo}
             val gen = generation.incrementAndGet()
             return GeminiLiveClient(key(), model(), instructions, transport::audio,
                 { text ->
+                    if (text.isNotBlank()) firstInputTranscriptMs.compareAndSet(
+                        -1L, (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L))
                     // Gemini can emit punctuation-only partials for noise or an empty turn;
                     // they are not evidence that the caller said something meaningful.
                     if (text.any { it.isLetterOrDigit() }) {
@@ -663,7 +768,10 @@ ${context.salesInfo}
                 {
                     if (gen == generation.get()) {
                         everConnected = true
-                        if (firstSetupMs == null) firstSetupMs = client?.setupLatencyMs
+                        if (firstSetupMs == null) {
+                            firstSetupMs = client?.setupLatencyMs
+                            setupCompletedAfterStartMs = (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L)
+                        }
                         if (resuming) {
                             val queued = client?.sendClientText(GeminiReconnectPolicy.resumeTurn()) == true
                             AppLog.i("Gemini Live reconnected; resume turn queued=$queued")
@@ -691,7 +799,8 @@ ${context.salesInfo}
                     transport.turnComplete()
                     scheduleCallerSilenceRecovery()
                 },
-                { transport.interrupted() })
+                { transport.interrupted() },
+                ::recordGeminiServerEvidence)
         }
 
         /** Drops the dead socket and opens a fresh session; the phone call itself stays up. */
@@ -738,7 +847,7 @@ ${context.salesInfo}
             val speechStats = port.speechStats()
             val sim = simDiagnostics()
             val recording = audioRecorder?.finish()
-            report(AiCallReport(remote.number, context.name.ifBlank { remote.displayName }, context.role, context.company,
+            val finalReport = AiCallReport(remote.number, context.name.ifBlank { remote.displayName }, context.role, context.company,
                 started, System.currentTimeMillis(), cause, port.inputFrames, port.outputFrames, inputText, outputText,
                 failureDetail, port.inputAttempts, port.inputSendFailures, port.outputAudioChunks, port.outputAudioBytes,
                 port.outputDroppedFrames, port.outputQueuePeak, port.lastInputSentAt, port.firstOutputAt,
@@ -753,7 +862,36 @@ ${context.salesInfo}
                 simAudioRoute = if (sim != null) "privileged_pcm_socket" else "غير متاح",
                 customerAudioPath = recording?.customer.orEmpty(), geminiAudioPath = recording?.gemini.orEmpty(),
                 audioSyncStartElapsedNanos = recording?.syncStartElapsedNanos ?: 0L,
-                audioSampleRate = recording?.sampleRate ?: 0, audioDroppedFrames = recording?.droppedFrames ?: 0L))
+                audioSampleRate = recording?.sampleRate ?: 0, audioDroppedFrames = recording?.droppedFrames ?: 0L,
+                aiPortInputFrames = aiPortInputFrames.get(),
+                websocketPcmSendAttempts = transport.pcmSendAttempts.get(),
+                websocketPcmQueuedFrames = transport.pcmQueuedFrames.get(),
+                websocketPcmNotSetupFrames = transport.pcmCount(PcmSendStatus.NOT_SETUP),
+                websocketPcmClosedFrames = transport.pcmCount(PcmSendStatus.CLOSED),
+                websocketPcmNoSocketFrames = transport.pcmCount(PcmSendStatus.NO_SOCKET),
+                websocketPcmInvalidFrames = transport.pcmCount(PcmSendStatus.INVALID_PCM),
+                websocketPcmBacklogDroppedFrames = transport.pcmCount(PcmSendStatus.BACKLOG_DROPPED),
+                websocketPcmSocketRejectedFrames = transport.pcmCount(PcmSendStatus.SOCKET_REJECTED),
+                aiPortFirstFrameMs = aiPortFirstFrameMs.get().takeIf { it >= 0L },
+                websocketFirstAttemptMs = transport.firstPcmAttemptMs.get().takeIf { it >= 0L },
+                websocketFirstQueuedMs = transport.firstPcmQueuedMs.get().takeIf { it >= 0L },
+                firstInputTranscriptMs = firstInputTranscriptMs.get().takeIf { it >= 0L },
+                setupCompletedAfterStartMs = setupCompletedAfterStartMs,
+                geminiServerSetupEvents = geminiServerSetupEvents.get(),
+                geminiServerContentMessages = geminiServerContentMessages.get(),
+                geminiServerSpeechStateEvents = geminiServerSpeechStateEvents.get(),
+                geminiServerInputTranscriptionEvents = geminiServerInputTranscriptionEvents.get(),
+                geminiServerInterimTranscriptionEvents = geminiServerInterimTranscriptionEvents.get(),
+                geminiServerModelTurnEvents = geminiServerModelTurnEvents.get(),
+                geminiServerOutputTranscriptionEvents = geminiServerOutputTranscriptionEvents.get(),
+                geminiServerOutputAudioChunks = geminiServerOutputAudioChunks.get(),
+                geminiServerTurnCompleteEvents = geminiServerTurnCompleteEvents.get(),
+                geminiServerLastSpeechState = geminiServerLastSpeechState,
+                geminiServerFirstSpeechStateMs = geminiServerFirstSpeechStateMs.get().takeIf { it >= 0L },
+                geminiServerFirstInputTranscriptionMs = geminiServerFirstInputTranscriptionMs.get().takeIf { it >= 0L },
+                geminiServerFirstModelTurnMs = geminiServerFirstModelTurnMs.get().takeIf { it >= 0L })
+            finalReport.logFinalReport()
+            report(finalReport)
             onEnd()
         }
         private fun appendTranscript(speaker: String, text: String) {
@@ -787,8 +925,26 @@ ${context.salesInfo}
         private inner class GeminiModelTransport : ModelTransport {
             override val capabilities = TransportCapabilities(8_000, 24_000, true, true, true)
             private var events: TransportEvents? = null
+            val pcmSendAttempts = AtomicLong()
+            val pcmQueuedFrames = AtomicLong()
+            private val pcmStatusCounts = PcmSendStatus.values().associateWith { AtomicLong() }
+            val firstPcmAttemptMs = AtomicLong(-1L)
+            val firstPcmQueuedMs = AtomicLong(-1L)
+
             override fun connect(events: TransportEvents) { this.events = events }
-            override fun sendAudio(pcm: ByteArray): Boolean = client?.sendPcm8Le(pcm) == true
+            override fun sendAudio(pcm: ByteArray): Boolean {
+                val elapsed = (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L)
+                firstPcmAttemptMs.compareAndSet(-1L, elapsed)
+                pcmSendAttempts.incrementAndGet()
+                val result = client?.sendPcm8LeDetailed(pcm) ?: PcmSendStatus.NO_SOCKET
+                pcmStatusCounts.getValue(result).incrementAndGet()
+                if (result == PcmSendStatus.QUEUED) {
+                    pcmQueuedFrames.incrementAndGet()
+                    firstPcmQueuedMs.compareAndSet(-1L, elapsed)
+                }
+                return result == PcmSendStatus.QUEUED
+            }
+            fun pcmCount(status: PcmSendStatus): Long = pcmStatusCounts.getValue(status).get()
             override fun sendText(text: String): Boolean = client?.sendClientText(text) == true
             override fun endAudioStream(): Boolean = client?.sendAudioStreamEnd() == true
             override fun close(reason: String) { events = null }
@@ -876,6 +1032,9 @@ ${context.salesInfo}
                 return result
             }
             @Synchronized override fun writeFrame(frame: ShortArray) {
+                aiPortInputFrames.incrementAndGet()
+                aiPortFirstFrameMs.compareAndSet(
+                    -1L, (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L))
                 audioRecorder?.customerFrame(frame, SystemClock.elapsedRealtimeNanos())
                 startOpeningTurn()
                 val now = SystemClock.elapsedRealtime()

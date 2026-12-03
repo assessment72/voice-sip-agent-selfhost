@@ -3,9 +3,31 @@ package io.github.sparkcyf.voicesipagent.app
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GeminiLiveClientTest {
+    @Test
+    fun detailedPcmSendDistinguishesInvalidPcmMissingSocketAndClosedClient() {
+        val client = GeminiLiveClient(
+            apiKey = "test-key",
+            model = "test-model",
+            instructions = "test",
+            onAudio24k = {},
+            onInputTranscript = {},
+            onOutputTranscript = {},
+            onReady = {},
+            onClosed = {},
+        )
+
+        assertEquals(PcmSendStatus.INVALID_PCM, client.sendPcm8LeDetailed(byteArrayOf(1)))
+        assertEquals(PcmSendStatus.NO_SOCKET, client.sendPcm8LeDetailed(byteArrayOf(1, 0)))
+        client.close()
+        assertEquals(PcmSendStatus.CLOSED, client.sendPcm8LeDetailed(byteArrayOf(1, 0)))
+        assertFalse(client.sendPcm8Le(byteArrayOf(1, 0)))
+    }
+
     @Test
     fun finalAudioChunkIsDeliveredBeforeTurnComplete() {
         val events = mutableListOf<String>()
@@ -54,5 +76,39 @@ class GeminiLiveClientTest {
         client.close()
 
         assertEquals(listOf("turnComplete"), events)
+    }
+
+    @Test
+    fun serverAudioEvidenceIsReportedWithoutLoggingTranscriptContents() {
+        val events = mutableListOf<Pair<String, String?>>()
+        val transcripts = mutableListOf<String>()
+        val client = GeminiLiveClient(
+            apiKey = "test-key",
+            model = "test-model",
+            instructions = "test",
+            onAudio24k = {},
+            onInputTranscript = { transcripts += it },
+            onOutputTranscript = {},
+            onReady = {},
+            onClosed = {},
+            onServerEvidence = { event, detail -> events += event to detail },
+        )
+        val secretTranscript = "caller said a private phrase"
+        client.handle(JSONObject().put("serverContent", JSONObject()
+            .put("speechState", "SPEECH_ACTIVITY")
+            .put("interimInputTranscription", JSONObject().put("text", "temporary words"))
+            .put("inputTranscription", JSONObject().put("text", secretTranscript))
+            .put("modelTurn", JSONObject().put("parts", JSONArray()))
+            .put("turnComplete", true)))
+        client.close()
+
+        assertEquals(listOf(secretTranscript), transcripts)
+        assertTrue(events.any { it.first == "server_content" })
+        assertTrue(events.any { it.first == "speech_state" && it.second == "SPEECH_ACTIVITY" })
+        assertTrue(events.any { it.first == "interim_input_transcription" && it.second == "chars=15" })
+        assertTrue(events.any { it.first == "input_transcription" && it.second == "chars=${secretTranscript.length}" })
+        assertTrue(events.any { it.first == "model_turn" })
+        assertTrue(events.any { it.first == "turn_complete" })
+        assertFalse(events.toString().contains(secretTranscript))
     }
 }

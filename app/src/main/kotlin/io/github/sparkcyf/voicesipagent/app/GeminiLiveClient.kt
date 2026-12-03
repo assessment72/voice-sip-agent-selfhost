@@ -12,6 +12,17 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
+/** Why a PCM frame was or was not accepted by the local OkHttp WebSocket queue. */
+internal enum class PcmSendStatus {
+    QUEUED,
+    NOT_SETUP,
+    CLOSED,
+    NO_SOCKET,
+    INVALID_PCM,
+    BACKLOG_DROPPED,
+    SOCKET_REJECTED,
+}
+
 /** Direct Gemini Live API transport. The API key is supplied only by the caller and never logged. */
 internal class GeminiLiveClient(
     private val apiKey: String,
@@ -24,6 +35,8 @@ internal class GeminiLiveClient(
     private val onClosed: (String) -> Unit,
     private val onTurnComplete: () -> Unit = {},
     private val onInterrupted: () -> Unit = {},
+    /** Server-origin evidence events; details must not contain transcript contents. */
+    private val onServerEvidence: (String, String?) -> Unit = { _, _ -> },
 ) {
     private val http = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -113,25 +126,60 @@ internal class GeminiLiveClient(
             setupLatencyMs = (System.currentTimeMillis() - connectStartedAt).takeIf { connectStartedAt > 0 }
             setupTimeout?.cancel(false)
             AppLog.i("Gemini Live setup completed")
+            onServerEvidence("setup_complete", null)
             onReady()
             return
         }
+        message.optJSONObject("inputTranscription")?.let {
+            it.optString("text").takeIf(String::isNotBlank)?.let(onInputTranscript)
+            reportTranscription(it, "input_transcription")
+        }
+        message.optJSONObject("outputTranscription")?.let {
+            it.optString("text").takeIf(String::isNotBlank)?.let(onOutputTranscript)
+            reportTranscription(it, "output_transcription")
+        }
         val content = message.optJSONObject("serverContent") ?: return
+        onServerEvidence("server_content", null)
         if (content.optBoolean("interrupted", false)) onInterrupted()
-        content.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let(onInputTranscript)
-        content.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let(onOutputTranscript)
+        content.optJSONObject("interimInputTranscription")?.let { reportTranscription(it, "interim_input_transcription") }
+        content.optJSONObject("inputTranscription")?.let {
+            it.optString("text").takeIf(String::isNotBlank)?.let(onInputTranscript)
+            reportTranscription(it, "input_transcription")
+        }
+        content.optJSONObject("outputTranscription")?.let {
+            it.optString("text").takeIf(String::isNotBlank)?.let(onOutputTranscript)
+            reportTranscription(it, "output_transcription")
+        }
+        content.opt("speechState")?.takeUnless { it == JSONObject.NULL }?.let {
+            onServerEvidence("speech_state", it.toString().take(48))
+        }
         // Gemini may deliver the final audio parts and turnComplete in the same
         // serverContent message. Deliver audio first so latency/transcript accounting
         // can associate the first output with the still-open input turn.
-        val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
+        val modelTurn = content.optJSONObject("modelTurn")
+        if (modelTurn != null) onServerEvidence("model_turn", null)
+        val parts = modelTurn?.optJSONArray("parts")
         if (parts != null) {
             for (i in 0 until parts.length()) {
                 val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
                 val data = inline.optString("data")
-                if (data.isNotBlank()) onAudio24k(java.util.Base64.getDecoder().decode(data))
+                if (data.isNotBlank()) {
+                    val audio = java.util.Base64.getDecoder().decode(data)
+                    onServerEvidence("output_audio_chunk", "bytes=${audio.size}")
+                    onAudio24k(audio)
+                }
             }
         }
-        if (content.optBoolean("turnComplete", false)) onTurnComplete()
+        if (content.optBoolean("turnComplete", false)) {
+            onServerEvidence("turn_complete", null)
+            onTurnComplete()
+        }
+    }
+
+    private fun reportTranscription(transcription: JSONObject, event: String) {
+        val text = transcription.optString("text").takeIf(String::isNotBlank) ?: return
+        // Record the event and length only. The transcript itself may contain personal data.
+        onServerEvidence(event, "chars=${text.length}")
     }
 
     private fun formatHttpFailure(response: Response): String {
@@ -179,19 +227,24 @@ internal class GeminiLiveClient(
 
     /** Sends one 20 ms, 8 kHz PCM frame interpolated to Gemini's 16 kHz input rate. */
     fun sendPcm8(frame: ShortArray): Boolean {
-        // Realtime input before setupComplete would precede the setup message on a reconnecting socket.
-        if (!setupComplete || closed) return false
         val pcm8 = ByteArray(frame.size * 2)
         frame.forEachIndexed { index, sample ->
             pcm8[index * 2] = sample.toByte()
             pcm8[index * 2 + 1] = (sample.toInt() shr 8).toByte()
         }
-        return sendPcm8Le(pcm8)
+        return sendPcm8LeDetailed(pcm8) == PcmSendStatus.QUEUED
     }
 
     /** Sends PCM16LE 8 kHz supplied by the model-agnostic realtime audio engine. */
-    fun sendPcm8Le(pcm8Le: ByteArray): Boolean {
-        if (!setupComplete || closed || pcm8Le.size % 2 != 0) return false
+    fun sendPcm8Le(pcm8Le: ByteArray): Boolean = sendPcm8LeDetailed(pcm8Le) == PcmSendStatus.QUEUED
+
+    /** Returns the exact local reason for a PCM send result; QUEUED is not a server acknowledgement. */
+    internal fun sendPcm8LeDetailed(pcm8Le: ByteArray): PcmSendStatus {
+        if (closed) return PcmSendStatus.CLOSED
+        if (pcm8Le.size % 2 != 0) return PcmSendStatus.INVALID_PCM
+        val ws = socket ?: return PcmSendStatus.NO_SOCKET
+        // Realtime input before setupComplete would precede the setup message on a reconnecting socket.
+        if (!setupComplete) return PcmSendStatus.NOT_SETUP
         val bytes = ByteArray(pcm8Le.size * 2)
         var p = 0
         val samples = pcm8Le.size / 2
@@ -211,17 +264,19 @@ internal class GeminiLiveClient(
         val audio = JSONObject()
             .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
             .put("mimeType", "audio/pcm;rate=16000")
-        val ws = socket ?: return false
         val backlog = ws.queueSize()
         if (backlog > peakQueueBytes) peakQueueBytes = backlog
         if (UplinkBacklogPolicy.shouldDrop(backlog)) {
             // Stale audio is worth less than a prompt answer: skip it so the queue can drain.
             if (backlogDrops++ % 50L == 0L) AppLog.w("Gemini Live uplink backlog ${backlog} bytes; dropping frames to stay near real time")
-            return false
+            return PcmSendStatus.BACKLOG_DROPPED
         }
         val queued = ws.send(JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString())
-        if (!queued) AppLog.w("Gemini Live rejected an outgoing audio frame")
-        return queued
+        if (!queued) {
+            AppLog.w("Gemini Live rejected an outgoing audio frame")
+            return PcmSendStatus.SOCKET_REJECTED
+        }
+        return PcmSendStatus.QUEUED
     }
 
     /** Hybrid VAD: finalize the current audio turn without disabling server-side VAD. */
