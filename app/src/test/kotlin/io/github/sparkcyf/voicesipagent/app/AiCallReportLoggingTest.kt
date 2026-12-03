@@ -48,6 +48,15 @@ class AiCallReportLoggingTest {
             geminiServerFirstSpeechStateMs = 3_000,
             geminiServerFirstInputTranscriptionMs = 3_400,
             geminiServerFirstModelTurnMs = 3_900,
+            geminiVoiceActivityEvents = 2,
+            geminiLastVoiceActivity = "ACTIVITY_START",
+            geminiFirstVoiceActivityMs = 2_900,
+            geminiUsageMetadataEvents = 3,
+            geminiPromptTokens = 49,
+            geminiAudioPromptTokens = 37,
+            geminiResponseTokens = 12,
+            geminiTotalTokens = 61,
+            geminiFirstAudioPromptTokensMs = 4_100,
         )
 
         val lines = report.finalLogLines().joinToString("\n")
@@ -59,10 +68,10 @@ class AiCallReportLoggingTest {
         assertTrue(lines.contains("notSetup=1"))
         assertTrue(lines.contains("backlog=2"))
         assertTrue(lines.contains("websocketFirstQueuedMs=2102"))
-        assertTrue(lines.contains("speechStateEvents=3"))
         assertTrue(lines.contains("inputTranscriptions=1"))
-        assertTrue(lines.contains("firstModelTurnMs=3900"))
-        assertTrue(lines.contains("lastSpeechState=SPEECH_ACTIVITY"))
+        assertTrue(lines.contains("voiceActivityEvents=2"))
+        assertTrue(lines.contains("audioPromptTokens=37"))
+        assertTrue(lines.contains("firstAudioPromptTokensMs=4100"))
         assertFalse(lines.contains("+967700000000"))
         assertFalse(lines.contains("اسم خاص"))
         assertFalse(lines.contains("نص عميل سري"))

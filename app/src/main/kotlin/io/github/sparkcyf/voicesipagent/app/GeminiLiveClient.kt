@@ -138,6 +138,8 @@ internal class GeminiLiveClient(
             it.optString("text").takeIf(String::isNotBlank)?.let(onOutputTranscript)
             reportTranscription(it, "output_transcription")
         }
+        message.optJSONObject("voiceActivity")?.let(::reportVoiceActivity)
+        message.optJSONObject("usageMetadata")?.let(::reportUsageMetadata)
         val content = message.optJSONObject("serverContent") ?: return
         onServerEvidence("server_content", null)
         if (content.optBoolean("interrupted", false)) onInterrupted()
@@ -180,6 +182,50 @@ internal class GeminiLiveClient(
         val text = transcription.optString("text").takeIf(String::isNotBlank) ?: return
         // Record the event and length only. The transcript itself may contain personal data.
         onServerEvidence(event, "chars=${text.length}")
+    }
+
+    private fun reportVoiceActivity(activity: JSONObject) {
+        val type = activity.optString("type").takeIf(String::isNotBlank) ?: "unknown"
+        val offsetMs = when (val duration = activity.opt("audioOffset")) {
+            is JSONObject -> {
+                val hasValue = duration.has("seconds") || duration.has("nanos")
+                if (!hasValue) null else {
+                    val seconds = duration.optString("seconds").toLongOrNull() ?: 0L
+                    val nanos = duration.optString("nanos").toLongOrNull() ?: 0L
+                    seconds * 1_000L + nanos / 1_000_000L
+                }
+            }
+            is String -> Regex("^(-?\\d+)(?:\\.(\\d{1,9}))?s$").matchEntire(duration.trim())?.let { match ->
+                val seconds = match.groupValues[1].toLongOrNull() ?: return@let null
+                val fractionalMs = match.groupValues[2].orEmpty().padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+                seconds * 1_000L + if (seconds < 0L) -fractionalMs else fractionalMs
+            }
+            else -> null
+        }
+        onServerEvidence("voice_activity", "type=$type offsetMs=${offsetMs ?: "na"}")
+    }
+
+    private fun reportUsageMetadata(metadata: JSONObject) {
+        val promptDetails = metadata.optJSONArray("promptTokensDetails")
+        val audioPromptTokens = promptDetails?.let { details ->
+            var count = 0L
+            for (index in 0 until details.length()) {
+                val detail = details.optJSONObject(index) ?: continue
+                if (detail.optString("modality").equals("AUDIO", ignoreCase = true)) {
+                    count += detail.optLong("tokenCount", 0L)
+                }
+            }
+            count
+        }
+        fun countOrUnknown(field: String): String = metadata.optLong(field, -1L)
+            .takeIf { it >= 0L }?.toString() ?: "na"
+        onServerEvidence(
+            "usage_metadata",
+            "promptTokens=${countOrUnknown("promptTokenCount")} " +
+                "audioPromptTokens=${audioPromptTokens?.toString() ?: "na"} " +
+                "responseTokens=${countOrUnknown("responseTokenCount")} " +
+                "totalTokens=${countOrUnknown("totalTokenCount")}",
+        )
     }
 
     private fun formatHttpFailure(response: Response): String {

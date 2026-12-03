@@ -111,4 +111,37 @@ class GeminiLiveClientTest {
         assertTrue(events.any { it.first == "turn_complete" })
         assertFalse(events.toString().contains(secretTranscript))
     }
+
+    @Test
+    fun serverVoiceActivityAndAudioPromptTokensAreReportedAsStrongerEvidence() {
+        val events = mutableListOf<Pair<String, String?>>()
+        val client = GeminiLiveClient(
+            apiKey = "test-key",
+            model = "test-model",
+            instructions = "test",
+            onAudio24k = {},
+            onInputTranscript = {},
+            onOutputTranscript = {},
+            onReady = {},
+            onClosed = {},
+            onServerEvidence = { event, detail -> events += event to detail },
+        )
+
+        client.handle(JSONObject()
+            .put("voiceActivity", JSONObject()
+                .put("type", "ACTIVITY_START")
+                .put("audioOffset", "2.500s"))
+            .put("usageMetadata", JSONObject()
+                .put("promptTokenCount", 49)
+                .put("responseTokenCount", 12)
+                .put("totalTokenCount", 61)
+                .put("promptTokensDetails", JSONArray()
+                    .put(JSONObject().put("modality", "TEXT").put("tokenCount", 12))
+                    .put(JSONObject().put("modality", "AUDIO").put("tokenCount", 37)))))
+        client.close()
+
+        assertTrue(events.contains("voice_activity" to "type=ACTIVITY_START offsetMs=2500"))
+        assertTrue(events.any { it.first == "usage_metadata" && it.second?.contains("audioPromptTokens=37") == true })
+        assertTrue(events.any { it.first == "usage_metadata" && it.second?.contains("totalTokens=61") == true })
+    }
 }
