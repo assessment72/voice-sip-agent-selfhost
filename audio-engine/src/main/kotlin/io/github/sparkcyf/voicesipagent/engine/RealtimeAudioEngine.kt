@@ -14,6 +14,7 @@ data class RealtimeAudioConfig(
     val maxPlayoutFrames: Int = 100,
     val speechFramesToInterrupt: Int = 2,
     val playbackRate: Double = 1.0,
+    val adaptivePlaybackRate: Boolean = false,
     val lateAudioTimeoutMs: Long = 3_000L,
 ) {
     init {
@@ -77,6 +78,7 @@ class RealtimeAudioEngine(
     private var outputBytes = 0L
     private var outputFramesQueued = 0L
     private var outputFramesPlayed = 0L
+    @Volatile private var effectivePlaybackRate = config.playbackRate
     private var localInterruptions = 0L
     private val reconnectExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor {
         Thread(it, "voicx-audio-reconnect").apply { isDaemon = true }
@@ -113,7 +115,10 @@ class RealtimeAudioEngine(
         val accepted = transport.sendAudio(encodeInput(input))
         if (accepted) inputFrames++ else inputSendFailures++
 
-        val output = playout.read(config.playbackRate)
+        effectivePlaybackRate = if (config.adaptivePlaybackRate) {
+            AdaptivePlaybackRatePolicy.next(effectivePlaybackRate, playout.pendingFrames())
+        } else config.playbackRate
+        val output = playout.read(effectivePlaybackRate)
         if (output == null) {
             sink.writeFrame(ShortArray(config.frameSamples))
         } else {
@@ -147,6 +152,9 @@ class RealtimeAudioEngine(
         reconnectAttempts = reconnectAttempts,
         playoutPeak = playout.queuePeak,
     )
+
+    /** Current model-audio playback rate, shared with host adapters using the fallback output path. */
+    fun currentPlaybackRate(): Double = effectivePlaybackRate
 
     @Synchronized
     fun stop(reason: String = "stopped") {

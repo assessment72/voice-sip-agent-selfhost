@@ -114,6 +114,7 @@ private fun GeminiManagementPage(rt: GatewayRuntime) {
     var apiKey by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var model by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
     var speechRate by remember(settings.geminiSpeechRate) { mutableStateOf(settings.geminiSpeechRate) }
+    var autoSpeechRate by remember(settings.geminiAutoSpeechRate) { mutableStateOf(settings.geminiAutoSpeechRate) }
     var result by remember { mutableStateOf("") }
     var firstInstruction by remember { mutableStateOf("") }
     var reminderInstruction by remember { mutableStateOf("") }
@@ -130,13 +131,21 @@ private fun GeminiManagementPage(rt: GatewayRuntime) {
         PhaseTwoCard("إعداد اتصال Gemini Live") {
             OutlinedTextField(apiKey, { apiKey = it }, Modifier.fillMaxWidth(), label = { Text("مفتاح Gemini API") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), label = { Text("اسم النموذج") }, singleLine = true)
-            Text("سرعة الصوت: ${"%.2f".format(speechRate)}×")
-            Slider(value = speechRate, onValueChange = { speechRate = it }, valueRange = 0.8f..1.25f)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("سرعة الصوت تلقائية")
+                Switch(checked = autoSpeechRate, onCheckedChange = { autoSpeechRate = it })
+            }
+            if (autoSpeechRate) {
+                Text("تبدأ عند 1.00×، وتتسارع تدريجيًا حتى 1.15× فقط عند تراكم صوت الخرج، ثم تعود إلى الطبيعي لتقليل التأخير.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("سرعة الصوت يدويًا: ${"%.2f".format(speechRate)}×")
+                Slider(value = speechRate, onValueChange = { speechRate = it }, valueRange = 0.8f..1.25f)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (busy) return@Button
                     busy = true
-                    rt.updateGeminiSettings(apiKey, model, speechRate)
+                    rt.updateGeminiSettings(apiKey, model, speechRate, autoSpeechRate)
                     result = "تم إرسال إعدادات Gemini للحفظ."
                     busy = false
                 }, enabled = !busy) { Text("حفظ الإعدادات") }

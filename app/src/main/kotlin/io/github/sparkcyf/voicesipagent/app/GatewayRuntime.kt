@@ -139,6 +139,7 @@ class GatewayRuntime private constructor(context: Context) {
         apiKey = { settings.geminiApiKey },
         model = { settings.geminiModel },
         speechRate = { settings.geminiSpeechRate },
+        autoSpeechRate = { settings.geminiAutoSpeechRate },
         salesContext = { salesAdminStore.assistantContext() },
         callerLookup = { number ->
             val clean = runCatching { PhoneNumberNormalizer.normalizeYemen(number) }.getOrNull()
@@ -941,11 +942,11 @@ class GatewayRuntime private constructor(context: Context) {
         AppLog.i(if (clean.isEmpty()) "Telegram control disabled" else "Telegram bot settings saved")
     }
 
-    fun updateGeminiSettings(apiKey: String, model: String = settings.geminiModel, speechRate: Float = settings.geminiSpeechRate) = worker.execute {
+    fun updateGeminiSettings(apiKey: String, model: String = settings.geminiModel, speechRate: Float = settings.geminiSpeechRate, autoSpeechRate: Boolean = settings.geminiAutoSpeechRate) = worker.execute {
         val cleanKey = apiKey.trim()
         require(cleanKey.isEmpty() || cleanKey.length >= 20) { "Invalid Gemini API key" }
         val cleanModel = model.trim().ifEmpty { "gemini-2.5-flash-native-audio-preview-12-2025" }
-        val updated = settings.copy(geminiApiKey = cleanKey, geminiModel = cleanModel, geminiSpeechRate = speechRate.coerceIn(0.80f, 1.25f))
+        val updated = settings.copy(geminiApiKey = cleanKey, geminiModel = cleanModel, geminiSpeechRate = speechRate.coerceIn(0.80f, 1.25f), geminiAutoSpeechRate = autoSpeechRate)
         settingsStore.save(updated); _settings.value = updated
     }
 

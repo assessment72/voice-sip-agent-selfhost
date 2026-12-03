@@ -28,6 +28,31 @@ class RealtimeAudioEngineTest {
     }
 
     @Test
+    fun `adaptive playback rate is normal for small queues and bounded when backlog grows`() {
+        assertEquals(1.0, AdaptivePlaybackRatePolicy.next(1.0, 24), 0.000_001)
+        assertEquals(1.05, AdaptivePlaybackRatePolicy.targetRate(25), 0.000_001)
+        assertEquals(1.10, AdaptivePlaybackRatePolicy.targetRate(50), 0.000_001)
+        assertEquals(1.15, AdaptivePlaybackRatePolicy.targetRate(100), 0.000_001)
+
+        var rate = AdaptivePlaybackRatePolicy.NORMAL_RATE
+        repeat(30) { rate = AdaptivePlaybackRatePolicy.next(rate, 100) }
+        assertEquals(AdaptivePlaybackRatePolicy.MAX_RATE, rate, 0.000_001)
+        assertEquals(1.145, AdaptivePlaybackRatePolicy.next(rate, 0), 0.000_001)
+    }
+
+    @Test
+    fun `manual playback mode keeps its configured rate`() {
+        val engine = RealtimeAudioEngine(
+            FakeModelTransport(),
+            ManualClock(),
+            RealtimeAudioConfig(playbackRate = 1.20),
+        )
+        engine.start()
+        engine.processFrame(Sim.silence(), AudioFrameSink { })
+        assertEquals(1.20, engine.currentPlaybackRate(), 0.000_001)
+    }
+
+    @Test
     fun `local caller speech interrupts playout and rejects late model audio`() {
         val clock = ManualClock()
         val transport = FakeModelTransport()

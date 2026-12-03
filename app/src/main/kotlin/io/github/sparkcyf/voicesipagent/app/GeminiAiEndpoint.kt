@@ -3,6 +3,7 @@ package io.github.sparkcyf.voicesipagent.app
 import android.os.SystemClock
 import io.github.sparkcyf.voicesipagent.engine.EngineClock
 import io.github.sparkcyf.voicesipagent.engine.ModelTransport
+import io.github.sparkcyf.voicesipagent.engine.RealtimeAudioConfig
 import io.github.sparkcyf.voicesipagent.engine.RealtimeAudioEngine
 import io.github.sparkcyf.voicesipagent.engine.TransportCapabilities
 import io.github.sparkcyf.voicesipagent.engine.TransportEvents
@@ -266,6 +267,7 @@ internal class GeminiAiEndpoint(
     private val apiKey: () -> String,
     private val model: () -> String,
     private val speechRate: () -> Float = { 1.0f },
+    private val autoSpeechRate: () -> Boolean = { true },
     private val salesContext: () -> String = { "لا توجد إعدادات تجارية محمّلة." },
     /** Resolves a caller number to a known customer context for incoming calls; null when unknown. */
     private val callerLookup: (String) -> CallContext? = { null },
@@ -323,7 +325,7 @@ internal class GeminiAiEndpoint(
         )
         return AiLeg(
             callId, caller, target, scenario,
-            apiKey, model, speechRate, report, { if (active?.id == callId) active = null },
+            apiKey, model, speechRate, autoSpeechRate, report, { if (active?.id == callId) active = null },
             { onHandoffRequested?.invoke() == true },
             { onHangupRequested?.invoke() },
             { (directCellLeg?.media as? DiagnosticsMediaPort)?.diagnostics() },
@@ -492,6 +494,7 @@ internal class GeminiAiEndpoint(
         private class AiLeg(
         id: String, remote: Party, target: String?, private val context: CallContext, private val key: () -> String, private val model: () -> String,
         private val speechRate: () -> Float,
+        private val autoSpeechRate: () -> Boolean,
         private val report: (AiCallReport) -> Unit,
         private val onEnd: () -> Unit,
         private val requestHandoff: () -> Boolean,
@@ -533,7 +536,15 @@ internal class GeminiAiEndpoint(
         @Volatile private var setupCompletedAfterStartMs: Long? = null
         private var client: GeminiLiveClient? = null
         private val transport = GeminiModelTransport()
-        private val engine = RealtimeAudioEngine(transport, EngineClock.SYSTEM)
+        private val automaticRateEnabled = autoSpeechRate()
+        private val engine = RealtimeAudioEngine(
+            transport,
+            EngineClock.SYSTEM,
+            RealtimeAudioConfig(
+                playbackRate = if (automaticRateEnabled) 1.0 else speechRate().coerceIn(0.80f, 1.25f).toDouble(),
+                adaptivePlaybackRate = automaticRateEnabled,
+            ),
+        )
         @Volatile private var failureDetail = ""
         private var inputText = ""
         private var outputText = ""
@@ -1054,7 +1065,7 @@ ${context.salesInfo}
                 }
                 if (playbackFrame == null) return format.silence()
                 val result = ShortArray(frameSamples)
-                val rate = speechRate().coerceIn(0.80f, 1.25f).toDouble()
+                val rate = engine.currentPlaybackRate().coerceIn(0.80, 1.25)
                 for (i in result.indices) {
                     val activeFrame = playbackFrame ?: break
                     val position = playbackPosition
@@ -1188,7 +1199,7 @@ ${context.salesInfo}
                 turnEndGate.reset()
             }
             @Synchronized fun pendingOutputDurationMs(): Long {
-                val rate = speechRate().coerceIn(0.80f, 1.25f).toDouble()
+                val rate = engine.currentPlaybackRate().coerceIn(0.80, 1.25)
                 val queuedFrames = output.size + (if (playbackFrame == null) 0 else 1) + (if (playbackNextFrame == null) 0 else 1)
                 return (queuedFrames * 20.0 / rate).toLong()
             }

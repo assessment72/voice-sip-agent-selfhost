@@ -378,6 +378,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
     var outreachBusy by remember { mutableStateOf(false) }
     val outreachScope = rememberCoroutineScope()
     var geminiSpeechRate by remember(cur) { mutableStateOf(cur.geminiSpeechRate) }
+    var geminiAutoSpeechRate by remember(cur) { mutableStateOf(cur.geminiAutoSpeechRate) }
     var firstCallInstruction by remember { mutableStateOf("") }
     var reminderCallInstruction by remember { mutableStateOf("") }
     var busyCallInstruction by remember { mutableStateOf("") }
@@ -727,12 +728,22 @@ private fun SettingsSection(rt: GatewayRuntime) {
             Text(t("حفظ اتصال Telegram", "Save Telegram connection"))
         }
         OutlinedTextField(value = geminiApiKey, onValueChange = { geminiApiKey = it }, label = { Text(t("مفتاح Gemini API", "Gemini API key")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-        Text(t("سرعة صوت Gemini: ${String.format(java.util.Locale.US, "%.2f", geminiSpeechRate)}×", "Gemini speech rate: ${String.format(java.util.Locale.US, "%.2f", geminiSpeechRate)}×"))
-        Slider(value = geminiSpeechRate, onValueChange = { geminiSpeechRate = it },
-            valueRange = 0.80f..1.25f, steps = 8)
-        Text(t("البطء أو السرعة يطبّقان محلياً على صوت المكالمة؛ قد تتغير حدة الصوت قليلاً.", "Playback speed is adjusted locally; voice pitch may change slightly."),
-            style = MaterialTheme.typography.bodySmall)
-        Button(onClick = { rt.updateGeminiSettings(geminiApiKey, speechRate = geminiSpeechRate) }) {
+        Row(horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(t("سرعة الصوت تلقائية", "Automatic speech speed"))
+            Switch(checked = geminiAutoSpeechRate, onCheckedChange = { geminiAutoSpeechRate = it })
+        }
+        if (geminiAutoSpeechRate) {
+            Text(t("تبدأ عند 1.00×، وتتسارع تدريجيًا حتى 1.15× عند تراكم صوت الخرج، ثم تعود إلى الطبيعي لتقليل التأخير.",
+                "Starts at 1.00×, smoothly rises to at most 1.15× when output audio piles up, then returns to normal to reduce delay."),
+                style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text(t("سرعة صوت Gemini يدويًا: ${String.format(java.util.Locale.US, "%.2f", geminiSpeechRate)}×", "Manual Gemini speech rate: ${String.format(java.util.Locale.US, "%.2f", geminiSpeechRate)}×"))
+            Slider(value = geminiSpeechRate, onValueChange = { geminiSpeechRate = it },
+                valueRange = 0.80f..1.25f, steps = 8)
+            Text(t("التعديل محلي وقد يغيّر حدة الصوت قليلًا.", "Playback speed is adjusted locally and may slightly change voice pitch."),
+                style = MaterialTheme.typography.bodySmall)
+        }
+        Button(onClick = { rt.updateGeminiSettings(geminiApiKey, speechRate = geminiSpeechRate, autoSpeechRate = geminiAutoSpeechRate) }) {
             Text(t("حفظ إعداد Gemini وسرعة الصوت", "Save Gemini and speech rate"))
         }
         Section(t("نماذج تعليمات مكالمات المبيعات", "Sales call instruction templates")) {
