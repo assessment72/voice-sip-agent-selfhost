@@ -58,6 +58,70 @@ class GeminiLiveClientTest {
     }
 
     @Test
+    fun modelTurnAudioInspectionCountsAudioPartsAndIgnoresNonAudioInlineData() {
+        val events = mutableListOf<Pair<String, String?>>()
+        val received = mutableListOf<ByteArray>()
+        val client = GeminiLiveClient(
+            apiKey = "test-key",
+            model = "test-model",
+            instructions = "test",
+            onAudio24k = { received += it },
+            onInputTranscript = {},
+            onOutputTranscript = {},
+            onReady = {},
+            onClosed = {},
+            onServerEvidence = { event, detail -> events += event to detail },
+        )
+        client.handle(JSONObject().put("serverContent", JSONObject()
+            .put("modelTurn", JSONObject().put("parts", JSONArray()
+                .put(JSONObject().put("text", "spoken response"))
+                .put(JSONObject().put("inlineData", JSONObject()
+                    .put("mimeType", "image/png").put("data", "AA==")))
+                .put(JSONObject().put("inlineData", JSONObject()
+                    .put("mimeType", "audio/pcm;rate=24000").put("data", "AQID")))
+                .put(JSONObject().put("inline_data", JSONObject()
+                    .put("mime_type", "audio/pcm;rate=24000").put("data", "BAU=")))
+            ))))
+        client.close()
+
+        assertEquals(2, received.size)
+        assertEquals(listOf(3, 2), received.map { it.size })
+        val summary = events.single { it.first == "model_turn_parts" }.second.orEmpty()
+        assertTrue(summary.contains("parts=4"))
+        assertTrue(summary.contains("textParts=1"))
+        assertTrue(summary.contains("inlineData=3"))
+        assertTrue(summary.contains("audioParts=2"))
+        assertTrue(summary.contains("nonAudioInline=1"))
+        assertTrue(events.count { it.first == "output_audio_chunk" } == 2)
+    }
+
+    @Test
+    fun invalidAudioBase64DoesNotBlockLaterValidAudioPart() {
+        val received = mutableListOf<ByteArray>()
+        val client = GeminiLiveClient(
+            apiKey = "test-key",
+            model = "test-model",
+            instructions = "test",
+            onAudio24k = { received += it },
+            onInputTranscript = {},
+            onOutputTranscript = {},
+            onReady = {},
+            onClosed = {},
+        )
+        client.handle(JSONObject().put("serverContent", JSONObject()
+            .put("modelTurn", JSONObject().put("parts", JSONArray()
+                .put(JSONObject().put("inlineData", JSONObject()
+                    .put("mimeType", "audio/pcm;rate=24000").put("data", "%%%")))
+                .put(JSONObject().put("inlineData", JSONObject()
+                    .put("mimeType", "audio/pcm;rate=24000").put("data", "AQID")))
+            ))))
+        client.close()
+
+        assertEquals(1, received.size)
+        assertEquals(3, received.single().size)
+    }
+
+    @Test
     fun turnCompleteWithoutAudioStillNotifiesTheTurnListener() {
         val events = mutableListOf<String>()
         val client = GeminiLiveClient(
