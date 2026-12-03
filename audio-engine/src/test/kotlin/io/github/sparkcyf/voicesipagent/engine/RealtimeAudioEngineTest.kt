@@ -28,6 +28,24 @@ class RealtimeAudioEngineTest {
     }
 
     @Test
+    fun `playout stays within the configured short buffer during a model burst`() {
+        val transport = FakeModelTransport()
+        val engine = RealtimeAudioEngine(
+            transport,
+            ManualClock(),
+            RealtimeAudioConfig(maxPlayoutFrames = 5),
+        )
+        engine.start()
+
+        // A 400 ms model burst must not create more than five 20 ms frames of local backlog.
+        transport.events!!.onAudio(Sim.pcm24k(400, amplitude = 2_000))
+
+        assertEquals(5, engine.pendingPlayoutFrames())
+        assertTrue(engine.stats().playoutPeak <= 5)
+        assertTrue(engine.stats().droppedFrames > 0)
+    }
+
+    @Test
     fun `adaptive playback rate is normal for small queues and bounded when backlog grows`() {
         assertEquals(1.0, AdaptivePlaybackRatePolicy.next(1.0, 24), 0.000_001)
         assertEquals(1.05, AdaptivePlaybackRatePolicy.targetRate(25), 0.000_001)
