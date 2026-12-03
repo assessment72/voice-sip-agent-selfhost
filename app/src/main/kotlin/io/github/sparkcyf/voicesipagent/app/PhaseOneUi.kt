@@ -488,7 +488,21 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
     var loadError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<CallDetail?>(null) }
-    CallDetailDialog(detail) { detail = null }
+    var detailRecordId by remember { mutableStateOf("") }
+    var reanalyzing by remember { mutableStateOf(false) }
+    var reanalysisStatus by remember { mutableStateOf("") }
+    CallDetailDialog(detail, onClose = { detail = null }, onReanalyze = {
+        val recordId = detailRecordId
+        if (recordId.isNotBlank() && !reanalyzing) scope.launch {
+            reanalyzing = true
+            reanalysisStatus = ""
+            val result = withContext(Dispatchers.IO) { rt.reanalyzeCall(recordId) }
+            result.onSuccess {
+                detail = withContext(Dispatchers.IO) { rt.callDetail(recordId) }
+            }.onFailure { reanalysisStatus = it.message ?: "تعذر إعادة التحليل." }
+            reanalyzing = false
+        }
+    }, analyzing = reanalyzing, reanalysisStatus = reanalysisStatus)
     LaunchedEffect(rt, refresh) {
         loading = true
         loadError = ""
@@ -543,7 +557,7 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
                 else "لا توجد مكالمات محفوظة حسب عوامل التصفية المحددة.")
         } else {
             visible.forEach { item ->
-                CallCard(item, onDetails = if (item.id.isBlank()) null else { { scope.launch { detail = withContext(Dispatchers.IO) { rt.callDetail(item.id) } } } }) {
+                CallCard(item, onDetails = if (item.id.isBlank()) null else { { scope.launch { detailRecordId = item.id; reanalysisStatus = ""; detail = withContext(Dispatchers.IO) { rt.callDetail(item.id) } } } }) {
                     scope.launch {
                         val customer = withContext(Dispatchers.IO) { rt.searchLocalCustomers(item.phone, 1).firstOrNull() }
                         customer?.id?.let(onOpenCustomer)

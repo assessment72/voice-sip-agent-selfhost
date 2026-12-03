@@ -1342,6 +1342,18 @@ class GatewayRuntime private constructor(context: Context) {
     fun localCallHistory(phone: String? = null, limit: Int = 50): List<CallHistoryEntry> =
         runCatching { customers.listCallHistory(phone, limit) }.getOrDefault(emptyList())
     internal fun callDetail(id: String): CallDetail? = runCatching { customers.callDetail(id) }.getOrNull()
+    internal fun reanalyzeCall(id: String): Result<String> = runCatching {
+        val transcript = customers.callTranscriptForReanalysis(id)
+            ?: error("لا يوجد تفريغ نصي محفوظ لهذه المكالمة لإعادة تحليله.")
+        val result = GeminiCallReanalyzer().analyze(settings.geminiApiKey, transcript)
+        customers.saveCallReanalysis(id, result)
+        val callId = customers.callDetail(id)?.callId.orEmpty()
+        val chunks = result.chunked(3_500).mapIndexed { index, part ->
+            "إعادة تحليل مكالمة محفوظة · callId=$callId\nالجزء ${index + 1}:\n$part"
+        }
+        onAiReport?.invoke(chunks)
+        result
+    }
     fun localCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         runCatching { customers.listCustomerMessages(customerId, limit) }.getOrDefault(emptyList())
     fun localDatabaseSchedules(): String = runCatching {

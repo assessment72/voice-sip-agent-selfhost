@@ -1381,6 +1381,20 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
 
     internal fun callDetail(id: String): CallDetail? = read("call_summaries", id)?.let(CallDetailModel::build)
 
+    internal fun callTranscriptForReanalysis(id: String): String? = read("call_summaries", id)?.let { d ->
+        d.text("conversationTranscript").ifBlank {
+            listOf(d.text("inputText").takeIf(String::isNotBlank)?.let { "العميل: $it" },
+                d.text("outputText").takeIf(String::isNotBlank)?.let { "Gemini: $it" }).filterNotNull().joinToString("\n")
+        }.takeIf(String::isNotBlank)
+    }
+
+    internal fun saveCallReanalysis(id: String, result: String) {
+        require(result.isNotBlank() && result.length <= 8_000)
+        val call = read("call_summaries", id) ?: error("المكالمة غير موجودة")
+        require(call.text("callId").isNotBlank()) { "هذه المكالمة لا تحتوي على معرف اتصال صالح" }
+        save("call_summaries", id, mapOf("reanalysis" to result, "reanalysisAt" to System.currentTimeMillis()))
+    }
+
     fun listCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         query("customer_messages") { it.text("customerId") == customerId }
             .sortedByDescending { maxOf(it.long("receivedAt"), it.long("sentAt"), it.long("createdAt")) }

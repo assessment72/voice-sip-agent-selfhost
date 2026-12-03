@@ -21,6 +21,9 @@ internal data class CallDetail(
     val transcript: String,
     val dialogue: List<CallDetailLine> = emptyList(),
     val scoreBreakdown: List<String> = emptyList(),
+    val callId: String = "",
+    val reanalysis: String = "",
+    val reanalysisAt: Long = 0L,
 )
 
 /** Builds the call-detail view from a stored call summary. Absent measurements are shown as «غير متاح», never as zero. */
@@ -99,12 +102,12 @@ internal object CallDetailModel {
             CallDetailLine("الانتقال للخطوة التالية", analysis.nextStep.label),
             CallDetailLine("تقييم أداء المساعد", analysis.score?.let { "$it / 100" } ?: NA),
         )
-        return CallDetail(d.text("name").ifBlank { d.text("phone").ifBlank { "مكالمة" } }, lines, findings + analysis.issues, transcript, dialogue, analysis.scoreBreakdown)
+        return CallDetail(d.text("name").ifBlank { d.text("phone").ifBlank { "مكالمة" } }, lines, findings + analysis.issues, transcript, dialogue, analysis.scoreBreakdown, d.text("callId"), d.text("reanalysis"), d.long("reanalysisAt"))
     }
 }
 
 @Composable
-internal fun CallDetailDialog(detail: CallDetail?, onClose: () -> Unit) {
+internal fun CallDetailDialog(detail: CallDetail?, onClose: () -> Unit, onReanalyze: () -> Unit = {}, analyzing: Boolean = false, reanalysisStatus: String = "") {
     if (detail == null) return
     AlertDialog(
         onDismissRequest = onClose,
@@ -118,6 +121,11 @@ internal fun CallDetailDialog(detail: CallDetail?, onClose: () -> Unit) {
                     detail.scoreBreakdown.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
                 Text("التحليل", style = MaterialTheme.typography.titleSmall)
+                if (detail.reanalysis.isNotBlank()) {
+                    Text("إعادة تحليل Gemini · ${if (detail.reanalysisAt > 0) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(detail.reanalysisAt)) else ""}", style = MaterialTheme.typography.titleSmall)
+                    Text(detail.reanalysis, style = MaterialTheme.typography.bodySmall)
+                }
+                if (reanalysisStatus.isNotBlank()) Text(reanalysisStatus, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 if (detail.findings.isEmpty()) Text("لا توجد مؤشرات مشكلة في البيانات المسجلة.", style = MaterialTheme.typography.bodySmall)
                 detail.findings.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                 Text("الحوار", style = MaterialTheme.typography.titleSmall)
@@ -125,5 +133,6 @@ internal fun CallDetailDialog(detail: CallDetail?, onClose: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("إغلاق") } },
+        dismissButton = { TextButton(onClick = onReanalyze, enabled = !analyzing && detail.transcript.isNotBlank()) { Text(if (analyzing) "جارٍ التحليل…" else "إعادة تحليل المكالمة") } },
     )
 }
