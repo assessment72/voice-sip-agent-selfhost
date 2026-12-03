@@ -38,7 +38,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val MAX_OUTPUT_QUEUE_FRAMES = 1_000 // about 20 s; barge-in clears it immediately
+private const val MAX_PLAYOUT_FRAMES = 5 // 100 ms at 20 ms per telephony frame
 
 /** Text-only Gemini helper for customer marketing SMS. Separate from the configured Live audio model. */
 internal class GeminiSmsWriter(private val apiKey: () -> String) {
@@ -206,7 +206,7 @@ internal data class AiCallReport(
             "AI_CALL_TIMING callId=$id aiPortFirstFrameMs=${aiPortFirstFrameMs ?: "na"} websocketFirstAttemptMs=${websocketFirstAttemptMs ?: "na"} websocketFirstQueuedMs=${websocketFirstQueuedMs ?: "na"} firstInputTranscriptMs=${firstInputTranscriptMs ?: "na"}",
             "AI_CALL_GEMINI_PROOF callId=$id perFrameAck=none voiceActivityEvents=$geminiVoiceActivityEvents lastVoiceActivity=$geminiLastVoiceActivity firstVoiceActivityMs=${geminiFirstVoiceActivityMs ?: "na"} usageMetadataEvents=$geminiUsageMetadataEvents promptTokens=${geminiPromptTokens ?: "na"} audioPromptTokens=${geminiAudioPromptTokens ?: "na"} responseTokens=${geminiResponseTokens ?: "na"} totalTokens=${geminiTotalTokens ?: "na"} firstAudioPromptTokensMs=${geminiFirstAudioPromptTokensMs ?: "na"} inputTranscriptions=$geminiServerInputTranscriptionEvents modelTurns=$geminiServerModelTurnEvents turnCompleteEvents=$geminiServerTurnCompleteEvents",
             "AI_CALL_LEVELS callId=$id inputPeakDbfs=${inputPeakDbfs ?: "na"} inputRmsDbfs=${inputRmsDbfs ?: "na"} nearSilent=$inputSilentFrames/$inputMeasuredFrames uplinkQueuePeakBytes=$uplinkQueuePeakBytes uplinkBacklogDrops=$uplinkBacklogDrops simPeak=$simUplinkPeak simRms=${simUplinkRms ?: "na"}",
-            "AI_CALL_OUTPUT callId=$id audioChunks=$outputAudioChunks audioBytes=$outputAudioBytes framesReturned=$outputFrames dropped=$outputDroppedFrames queuePeak=$outputQueuePeak/$MAX_OUTPUT_QUEUE_FRAMES simRoute=$simAudioRoute",
+            "AI_CALL_OUTPUT callId=$id audioChunks=$outputAudioChunks audioBytes=$outputAudioBytes framesReturned=$outputFrames dropped=$outputDroppedFrames queuePeak=$outputQueuePeak/$MAX_PLAYOUT_FRAMES simRoute=$simAudioRoute",
         )
     }
 
@@ -234,7 +234,7 @@ internal data class AiCallReport(
         appendLine("استقبال صوت Gemini: ${outputFrames > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار مشغّل)")
         appendLine("SIM uplink المقاس عند منفذ PCM: $simUplinkFrames إطار؛ الذروة $simUplinkPeak؛ RMS ${simUplinkRms?.let { "%.1f".format(it) } ?: "غير متاح"}")
         appendLine("SIM downlink المقاس عند منفذ PCM: $simDownlinkFrames إطار؛ مسار الصوت: $simAudioRoute")
-        appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء للطابور منخفض التأخير: ${outputQueuePeak}/$MAX_OUTPUT_QUEUE_FRAMES")
+        appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء للطابور منخفض التأخير: ${outputQueuePeak}/$MAX_PLAYOUT_FRAMES")
         if (inputPeakDbfs != null && inputRmsDbfs != null) {
             appendLine("مستوى صوت العميل الداخل: ذروة ${"%.1f".format(inputPeakDbfs)} dBFS؛ RMS ${"%.1f".format(inputRmsDbfs)} dBFS؛ إطارات شبه صامتة: $inputSilentFrames من $inputMeasuredFrames")
         }
@@ -541,6 +541,7 @@ internal class GeminiAiEndpoint(
             transport,
             EngineClock.SYSTEM,
             RealtimeAudioConfig(
+                maxPlayoutFrames = MAX_PLAYOUT_FRAMES,
                 playbackRate = if (automaticRateEnabled) 1.0 else speechRate().coerceIn(0.80f, 1.25f).toDouble(),
                 adaptivePlaybackRate = automaticRateEnabled,
             ),
@@ -1015,7 +1016,7 @@ ${context.salesInfo}
             // Gemini may deliver spoken output in bursts faster than the 20 ms cellular clock.
             // Keep a bounded sub-second queue and discard stale bursts as a group, rather than
             // dropping one frame at a time and allowing the call to remain permanently delayed.
-            private val output = ArrayBlockingQueue<ShortArray>(MAX_OUTPUT_QUEUE_FRAMES)
+            private val output = ArrayBlockingQueue<ShortArray>(MAX_PLAYOUT_FRAMES)
             private val outputBuffer = GeminiPcmOutputBuffer(PcmFormat.NARROWBAND.frameSamples)
             private val frameSamples = PcmFormat.NARROWBAND.frameSamples
             private var playbackFrame: ShortArray? = null
@@ -1156,7 +1157,7 @@ ${context.salesInfo}
                         output.clear()
                         playbackNextFrame = null
                         outputDroppedFrames += removed
-                        AppLog.w("Gemini playback queue reset after reaching ${MAX_OUTPUT_QUEUE_FRAMES} frames; dropped=$removed")
+                        AppLog.w("Gemini playback queue reset after reaching ${MAX_PLAYOUT_FRAMES} frames; dropped=$removed")
                     }
                     if (!output.offer(frame)) outputDroppedFrames++
                     outputQueuePeak = maxOf(outputQueuePeak, output.size)
@@ -1168,6 +1169,9 @@ ${context.salesInfo}
                 playbackFrame = null
                 playbackNextFrame = null
                 playbackPosition = 0.0
+                // A frame may already be staged by the local media adapter but not yet consumed.
+                // Replace it with silence so a server-side interruption cannot leak stale speech.
+                engineOutput = format.silence()
                 outputBuffer.reset()
                 currentTurnFirstOutputAt = null
                 speechRun = 0
@@ -1200,7 +1204,8 @@ ${context.salesInfo}
             }
             @Synchronized fun pendingOutputDurationMs(): Long {
                 val rate = engine.currentPlaybackRate().coerceIn(0.80, 1.25)
-                val queuedFrames = output.size + (if (playbackFrame == null) 0 else 1) + (if (playbackNextFrame == null) 0 else 1)
+                val currentFrame = if (engineOutput != null && !isSilent(engineOutput!!)) 1 else 0
+                val queuedFrames = engine.pendingPlayoutFrames() + currentFrame
                 return (queuedFrames * 20.0 / rate).toLong()
             }
 
