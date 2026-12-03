@@ -186,9 +186,14 @@ internal class GeminiLiveClient(
                     invalidAudioParts++
                     continue
                 }
-                val audio = runCatching { java.util.Base64.getDecoder().decode(data) }.getOrElse {
+                val decodedAudio = runCatching { java.util.Base64.getDecoder().decode(data) }
+                if (decodedAudio.isFailure) {
                     invalidAudioParts++
-                    AppLog.w("Gemini Live audio part base64 decode failed (${it.javaClass.simpleName})")
+                    AppLog.w("Gemini Live audio part base64 decode failed (${decodedAudio.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"})")
+                    continue
+                }
+                val audio = decodedAudio.getOrNull() ?: run {
+                    invalidAudioParts++
                     continue
                 }
                 if (audio.isEmpty()) {
