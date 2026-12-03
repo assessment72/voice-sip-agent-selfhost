@@ -24,8 +24,17 @@ class CallAudioRecorderTest {
             assertEquals("WAVE", String(gemini, 8, 4, Charsets.US_ASCII))
             assertEquals(44 + 480 * 2, customer.size)
             assertEquals(44 + 480 * 2, gemini.size)
-            assertEquals(480L, files.customerSamples)
-            assertEquals(480L, files.geminiSamples)
+            fun sample(bytes: ByteArray, index: Int): Short {
+                val offset = 44 + index * 2
+                return ((bytes[offset].toInt() and 0xff) or (bytes[offset + 1].toInt() shl 8)).toShort()
+            }
+            assertEquals(0, sample(customer, 0).toInt())
+            assertEquals(700, sample(customer, 160).toInt())
+            assertEquals(700, sample(customer, 320).toInt())
+            assertEquals(0, sample(gemini, 160).toInt())
+            assertEquals(700, sample(gemini, 320).toInt())
+            assertEquals(320L, files.customerSamples)
+            assertEquals(160L, files.geminiSamples)
             assertEquals(start, files.syncStartElapsedNanos)
             assertTrue(files.droppedFrames == 0L)
         } finally {
