@@ -41,7 +41,7 @@ ${transcript.ifBlank { "غير متاح" }}"""
         val request = Request.Builder()
             .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
             .header("x-goog-api-key", apiKey).post(body).build()
-        client.newCall(request).execute().use { response ->
+        return client.newCall(request).execute().use { response ->
             val payload = response.body?.string().orEmpty()
             if (!response.isSuccessful) error("تعذر تحليل المكالمة (Gemini HTTP ${response.code}).")
             val responseParts = JSONObject(payload).optJSONArray("candidates")?.optJSONObject(0)
