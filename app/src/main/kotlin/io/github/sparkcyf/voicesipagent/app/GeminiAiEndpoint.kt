@@ -193,6 +193,9 @@ internal data class AiCallReport(
     val geminiResponseTokens: Long? = null,
     val geminiTotalTokens: Long? = null,
     val geminiFirstAudioPromptTokensMs: Long? = null,
+    val outputReadFrames: Long = outputFrames,
+    val geminiServerModelTurnPartsEvents: Long = 0,
+    val geminiServerLastModelTurnParts: String = "na",
 ) {
     /** Builds privacy-conscious final log lines without phone numbers, names, or transcript text. */
     internal fun finalLogLines(): List<String> {
@@ -204,7 +207,7 @@ internal data class AiCallReport(
             "AI_CALL_INPUT callId=$id simDownlinkFrames=$simDownlinkFrames simUplinkFrames=$simUplinkFrames simRoute=$simAudioRoute aiPortFrames=$aiPortInputFrames pcmAttempts=$websocketPcmSendAttempts pcmQueuedLocal=$websocketPcmQueuedFrames inputAccepted=$inputFrames inputSendFailures=$inputSendFailures",
             "AI_CALL_PCM_REJECTS callId=$id notSetup=$websocketPcmNotSetupFrames closed=$websocketPcmClosedFrames noSocket=$websocketPcmNoSocketFrames invalid=$websocketPcmInvalidFrames backlog=$websocketPcmBacklogDroppedFrames socketRejected=$websocketPcmSocketRejectedFrames",
             "AI_CALL_TIMING callId=$id aiPortFirstFrameMs=${aiPortFirstFrameMs ?: "na"} websocketFirstAttemptMs=${websocketFirstAttemptMs ?: "na"} websocketFirstQueuedMs=${websocketFirstQueuedMs ?: "na"} firstInputTranscriptMs=${firstInputTranscriptMs ?: "na"}",
-            "AI_CALL_GEMINI_PROOF callId=$id perFrameAck=none voiceActivityEvents=$geminiVoiceActivityEvents lastVoiceActivity=$geminiLastVoiceActivity firstVoiceActivityMs=${geminiFirstVoiceActivityMs ?: "na"} usageMetadataEvents=$geminiUsageMetadataEvents promptTokens=${geminiPromptTokens ?: "na"} audioPromptTokens=${geminiAudioPromptTokens ?: "na"} responseTokens=${geminiResponseTokens ?: "na"} totalTokens=${geminiTotalTokens ?: "na"} firstAudioPromptTokensMs=${geminiFirstAudioPromptTokensMs ?: "na"} inputTranscriptions=$geminiServerInputTranscriptionEvents modelTurns=$geminiServerModelTurnEvents turnCompleteEvents=$geminiServerTurnCompleteEvents",
+            "AI_CALL_GEMINI_PROOF callId=$id perFrameAck=none voiceActivityEvents=$geminiVoiceActivityEvents lastVoiceActivity=$geminiLastVoiceActivity firstVoiceActivityMs=${geminiFirstVoiceActivityMs ?: "na"} usageMetadataEvents=$geminiUsageMetadataEvents promptTokens=${geminiPromptTokens ?: "na"} audioPromptTokens=${geminiAudioPromptTokens ?: "na"} responseTokens=${geminiResponseTokens ?: "na"} totalTokens=${geminiTotalTokens ?: "na"} firstAudioPromptTokensMs=${geminiFirstAudioPromptTokensMs ?: "na"} inputTranscriptions=$geminiServerInputTranscriptionEvents modelTurns=$geminiServerModelTurnEvents modelTurnPartsEvents=$geminiServerModelTurnPartsEvents lastModelTurnParts=$geminiServerLastModelTurnParts turnCompleteEvents=$geminiServerTurnCompleteEvents",
             "AI_CALL_LEVELS callId=$id inputPeakDbfs=${inputPeakDbfs ?: "na"} inputRmsDbfs=${inputRmsDbfs ?: "na"} nearSilent=$inputSilentFrames/$inputMeasuredFrames uplinkQueuePeakBytes=$uplinkQueuePeakBytes uplinkBacklogDrops=$uplinkBacklogDrops simPeak=$simUplinkPeak simRms=${simUplinkRms ?: "na"}",
             "AI_CALL_OUTPUT callId=$id audioChunks=$outputAudioChunks audioBytes=$outputAudioBytes nonSilentFrames=$outputFrames readFrames=$outputReadFrames dropped=$outputDroppedFrames queuePeak=$outputQueuePeak/$MAX_PLAYOUT_FRAMES simRoute=$simAudioRoute",
         )
@@ -228,7 +231,7 @@ internal data class AiCallReport(
         appendLine("إطارات وصلت إلى AiPort: $aiPortInputFrames؛ محاولات PCM إلى WebSocket: $websocketPcmSendAttempts؛ قُبلت محلياً في طابور OkHttp: $websocketPcmQueuedFrames (ليس تأكيد استلام من Gemini)")
         appendLine("أسباب رفض PCM: قبل الإعداد $websocketPcmNotSetupFrames؛ جلسة مغلقة $websocketPcmClosedFrames؛ لا يوجد مقبس $websocketPcmNoSocketFrames؛ صيغة غير صالحة $websocketPcmInvalidFrames؛ تراكم $websocketPcmBacklogDroppedFrames؛ رفض المقبس $websocketPcmSocketRejectedFrames")
         appendLine("الأزمنة منذ بدء المكالمة: أول إطار AiPort=${aiPortFirstFrameMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ أول محاولة WebSocket=${websocketFirstAttemptMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ أول قبول محلي=${websocketFirstQueuedMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ أول تفريغ دخل=${firstInputTranscriptMs?.let { "$it مللي ثانية" } ?: "غير متاح"}")
-        appendLine("إشارات Gemini الخادمية (ليست إقراراً لكل إطار): setup=$geminiServerSetupEvents؛ serverContent=$geminiServerContentMessages؛ speechState=$geminiServerSpeechStateEvents آخرها $geminiServerLastSpeechState؛ تفريغ نهائي=$geminiServerInputTranscriptionEvents؛ تفريغ مرحلي=$geminiServerInterimTranscriptionEvents؛ modelTurn=$geminiServerModelTurnEvents؛ تفريغ خرج=$geminiServerOutputTranscriptionEvents؛ دفعات صوت خرج=$geminiServerOutputAudioChunks؛ turnComplete=$geminiServerTurnCompleteEvents")
+        appendLine("إشارات Gemini الخادمية (ليست إقراراً لكل إطار): setup=$geminiServerSetupEvents؛ serverContent=$geminiServerContentMessages؛ speechState=$geminiServerSpeechStateEvents آخرها $geminiServerLastSpeechState؛ تفريغ نهائي=$geminiServerInputTranscriptionEvents؛ تفريغ مرحلي=$geminiServerInterimTranscriptionEvents؛ modelTurn=$geminiServerModelTurnEvents؛ أجزاء modelTurn=$geminiServerModelTurnPartsEvents؛ آخر تفاصيل الأجزاء=$geminiServerLastModelTurnParts؛ تفريغ خرج=$geminiServerOutputTranscriptionEvents؛ دفعات صوت خرج=$geminiServerOutputAudioChunks؛ turnComplete=$geminiServerTurnCompleteEvents")
         appendLine("الدليل الأقوى من Gemini: voiceActivity=$geminiVoiceActivityEvents آخرها $geminiLastVoiceActivity؛ usageMetadata events=$geminiUsageMetadataEvents؛ prompt audio tokens=${geminiAudioPromptTokens ?: "غير متاح"} من إجمالي prompt tokens=${geminiPromptTokens ?: "غير متاح"}؛ أول ظهور لرموز الصوت=${geminiFirstAudioPromptTokensMs?.let { "$it مللي ثانية" } ?: "غير متاح"}")
         appendLine("أول دليل خادمي منذ بدء المكالمة: speechState=${geminiServerFirstSpeechStateMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ تفريغ=${geminiServerFirstInputTranscriptionMs?.let { "$it مللي ثانية" } ?: "غير متاح"}؛ modelTurn=${geminiServerFirstModelTurnMs?.let { "$it مللي ثانية" } ?: "غير متاح"}")
         appendLine("استقبال صوت Gemini: ${outputAudioChunks > 0 && outputAudioBytes > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار صوت غير صامت؛ ${outputReadFrames} إطار منفذ إجمالي)")
@@ -517,6 +520,7 @@ internal class GeminiAiEndpoint(
         private val geminiServerInputTranscriptionEvents = AtomicLong()
         private val geminiServerInterimTranscriptionEvents = AtomicLong()
         private val geminiServerModelTurnEvents = AtomicLong()
+        private val geminiServerModelTurnPartsEvents = AtomicLong()
         private val geminiServerOutputTranscriptionEvents = AtomicLong()
         private val geminiServerOutputAudioChunks = AtomicLong()
         private val geminiServerTurnCompleteEvents = AtomicLong()
@@ -532,6 +536,7 @@ internal class GeminiAiEndpoint(
         private val geminiTotalTokens = AtomicLong(-1L)
         private val geminiFirstAudioPromptTokensMs = AtomicLong(-1L)
         @Volatile private var geminiServerLastSpeechState = "na"
+        @Volatile private var geminiServerLastModelTurnParts = "na"
         @Volatile private var geminiLastVoiceActivity = "na"
         @Volatile private var setupCompletedAfterStartMs: Long? = null
         private var client: GeminiLiveClient? = null
@@ -586,6 +591,11 @@ internal class GeminiAiEndpoint(
                 "model_turn" -> {
                     geminiServerModelTurnEvents.incrementAndGet()
                     geminiServerFirstModelTurnMs.compareAndSet(-1L, elapsedMs)
+                }
+                "model_turn_parts" -> {
+                    geminiServerModelTurnPartsEvents.incrementAndGet()
+                    geminiServerLastModelTurnParts = detail.orEmpty()
+                        .replace(Regex("[^A-Za-z0-9_=,:.-]"), "_").take(160).ifBlank { "unknown" }
                 }
                 "output_transcription" -> geminiServerOutputTranscriptionEvents.incrementAndGet()
                 "output_audio_chunk" -> geminiServerOutputAudioChunks.incrementAndGet()
@@ -933,6 +943,8 @@ ${context.salesInfo}
                 geminiServerInputTranscriptionEvents = geminiServerInputTranscriptionEvents.get(),
                 geminiServerInterimTranscriptionEvents = geminiServerInterimTranscriptionEvents.get(),
                 geminiServerModelTurnEvents = geminiServerModelTurnEvents.get(),
+                geminiServerModelTurnPartsEvents = geminiServerModelTurnPartsEvents.get(),
+                geminiServerLastModelTurnParts = geminiServerLastModelTurnParts,
                 geminiServerOutputTranscriptionEvents = geminiServerOutputTranscriptionEvents.get(),
                 geminiServerOutputAudioChunks = geminiServerOutputAudioChunks.get(),
                 geminiServerTurnCompleteEvents = geminiServerTurnCompleteEvents.get(),
