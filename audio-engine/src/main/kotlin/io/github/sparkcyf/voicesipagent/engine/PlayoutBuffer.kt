@@ -1,28 +1,34 @@
 package io.github.sparkcyf.voicesipagent.engine
 
 import java.util.ArrayDeque
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
- * Frames of model speech waiting to be played to the caller, plus the fractional-rate reader
- * that feeds the 20 ms telephony clock.
+ * Bounded source-audio queue with a streaming WSOLA reader for the fixed 20 ms telephony clock.
  *
- * Generations: every model response belongs to a generation. [interrupt] starts a new one and
- * discards everything queued, so audio of the old response that is still in flight from the
- * network (stamped with the old generation) is rejected by [offer] instead of being replayed.
+ * WSOLA uses 40 ms windows, a 20 ms synthesis hop, and a 5 ms local correlation search. It
+ * advances the analysis position according to [rate] while overlap-adding similar waveform
+ * regions, so playback duration changes without the direct pitch shift caused by sample skipping.
  *
- * Overflow: [offer] keeps the original policy (when full, drop the whole stale backlog and keep
- * the newest frame); [offerDropOldest] drops just the oldest frame. [maxFrames] is a parameter
- * so the bound can be tightened later without touching this class.
- *
- * All methods are synchronized; the reader and writer run on different threads.
+ * Generations: every model response belongs to a generation. [interrupt] starts a new generation
+ * and discards everything queued, so old in-flight audio is rejected instead of being replayed.
+ * Overflow: [offer] drops the stale backlog; [offerDropOldest] drops only its oldest frame.
+ * All methods are synchronized because the reader and writer run on different threads.
  */
 class PlayoutBuffer(private val frameSamples: Int, private val maxFrames: Int) {
     init { require(frameSamples > 0 && maxFrames > 0) }
 
     private val queue = ArrayDeque<ShortArray>()
-    private var current: ShortArray? = null
-    private var next: ShortArray? = null
-    private var position = 0.0
+    private val sampleScratch = ShortArray(frameSamples * maxFrames)
+    private val searchRadius = maxOf(1, frameSamples / 4)
+    /** Samples already discarded from the first queued telephony frame. */
+    private var headOffset = 0
+    /** Expected start of the next WSOLA analysis window, relative to the readable queue head. */
+    private var nextSearchCenter = 0
+    /** The second half of the last analysis window, overlap-added into the next output frame. */
+    private var overlapTail: ShortArray? = null
+    private var endOfInput = false
 
     @Volatile var generation = 0
         private set
@@ -44,9 +50,10 @@ class PlayoutBuffer(private val frameSamples: Int, private val maxFrames: Int) {
         if (queue.size >= maxFrames) {
             removed = queue.size
             queue.clear()
-            next = null
+            resetReader()
             droppedFrames += removed
         }
+        endOfInput = false
         queue.addLast(frame)
         queuePeak = maxOf(queuePeak, queue.size)
         return removed
@@ -58,62 +65,171 @@ class PlayoutBuffer(private val frameSamples: Int, private val maxFrames: Int) {
         if (frameGeneration != generation) { staleFrames++; return }
         if (queue.size >= maxFrames) {
             queue.pollFirst()
+            resetReader()
             droppedFrames++
         }
+        endOfInput = false
         queue.addLast(frame)
         queuePeak = maxOf(queuePeak, queue.size)
     }
 
-    /** Next 20 ms frame at playback [rate] (1.0 = natural), or null when nothing is queued. */
+    /** Marks the end of the current model turn so WSOLA can zero-pad its final look-ahead window. */
+    @Synchronized
+    fun finish() { endOfInput = true }
+
+    /** Next 20 ms output frame at [rate], or null while starved or after the finished tail drains. */
     @Synchronized
     fun read(rate: Double): ShortArray? {
-        if (current == null) current = queue.pollFirst()
-        if (next == null) next = queue.pollFirst()
-        while (position >= frameSamples && next != null) {
-            position -= frameSamples
-            current = next
-            next = queue.pollFirst()
+        if (queue.isEmpty()) {
+            if (endOfInput) resetReader()
+            return null
         }
-        if (current == null) return null
-        val result = ShortArray(frameSamples)
-        for (i in result.indices) {
-            while (position >= frameSamples && next != null) {
-                position -= frameSamples
-                current = next
-                next = queue.pollFirst()
-            }
-            val active = current ?: break
-            val index = position.toInt().coerceIn(0, frameSamples - 1)
-            val fraction = (position - index).coerceIn(0.0, 1.0)
-            val a = active[index].toInt()
-            val b = if (index + 1 < frameSamples) active[index + 1].toInt() else next?.get(0)?.toInt() ?: a
-            result[i] = Math.round(a + (b - a) * fraction).toInt()
-                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            position += rate
+        val effectiveRate = rate.coerceIn(0.80, 1.25)
+        val sourceSize = snapshotSamples()
+        val previousTail = overlapTail
+
+        if (previousTail == null) {
+            if (!endOfInput && sourceSize < frameSamples * 2) return null
+            val output = ShortArray(frameSamples) { sampleAt(sourceSize, it) }
+            overlapTail = ShortArray(frameSamples) { sampleAt(sourceSize, frameSamples + it) }
+            nextSearchCenter = (effectiveRate * frameSamples).roundToInt()
+            val discard = maxOf(0, nextSearchCenter - searchRadius)
+            discardSamples(discard)
+            nextSearchCenter -= discard
+            return output
         }
-        if (position >= frameSamples && next == null) {
-            current = null
-            position = 0.0
+
+        // The saved overlap was emitted in the previous hop; no further frame is needed once the
+        // predicted source position reaches the true end of a completed model turn.
+        if (endOfInput && nextSearchCenter >= sourceSize) {
+            queue.clear()
+            resetReader()
+            endOfInput = false
+            return null
         }
-        return result
+
+        val minCandidate = maxOf(0, nextSearchCenter - searchRadius)
+        val maxCandidate = if (endOfInput) {
+            minOf(nextSearchCenter + searchRadius, sourceSize - 1)
+        } else {
+            minOf(nextSearchCenter + searchRadius, sourceSize - frameSamples * 2)
+        }
+        if (maxCandidate < minCandidate) return null
+
+        val bestStart = findBestCandidate(sourceSize, previousTail, minCandidate, maxCandidate, nextSearchCenter)
+        val output = ShortArray(frameSamples)
+        for (i in 0 until frameSamples) {
+            val weight = i.toDouble() / frameSamples
+            val oldSample = previousTail[i].toDouble()
+            val newSample = sampleAt(sourceSize, bestStart + i).toDouble()
+            output[i] = (oldSample * (1.0 - weight) + newSample * weight)
+                .roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+
+        overlapTail = ShortArray(frameSamples) { i -> sampleAt(sourceSize, bestStart + frameSamples + i) }
+        nextSearchCenter = bestStart + (effectiveRate * frameSamples).roundToInt()
+        val discard = maxOf(0, nextSearchCenter - searchRadius)
+        discardSamples(discard)
+        nextSearchCenter -= discard
+        return output
     }
 
-    /** Frames queued plus the (up to two) frames currently being read. */
+    /** Number of queued source frames (includes at most one partial look-behind frame). */
     @Synchronized
-    fun pendingFrames(): Int = queue.size + (if (current == null) 0 else 1) + (if (next == null) 0 else 1)
+    fun pendingFrames(): Int = queue.size
 
     @Synchronized
-    fun isEmpty(): Boolean = pendingFrames() == 0
+    fun isEmpty(): Boolean = queue.isEmpty()
 
-    /** Barge-in: start a new generation and discard everything pending. Returns frames discarded. */
+    /** Barge-in: start a new generation and discard everything pending. Returns queued frame count. */
     @Synchronized
     fun interrupt(): Int {
-        val discarded = pendingFrames()
+        val discarded = queue.size
         generation++
         queue.clear()
-        current = null
-        next = null
-        position = 0.0
+        resetReader()
+        endOfInput = false
         return discarded
+    }
+
+    private fun findBestCandidate(
+        sourceSize: Int,
+        tail: ShortArray,
+        minCandidate: Int,
+        maxCandidate: Int,
+        expected: Int,
+    ): Int {
+        var best = expected.coerceIn(minCandidate, maxCandidate)
+        var bestScore = candidateScore(sourceSize, tail, best, expected)
+        for (candidate in minCandidate..maxCandidate) {
+            if (candidate == best) continue
+            val score = candidateScore(sourceSize, tail, candidate, expected)
+            if (score > bestScore) {
+                best = candidate
+                bestScore = score
+            }
+        }
+        return best
+    }
+
+    /** Favor the requested analysis hop; otherwise exact matches can repeatedly replay old audio. */
+    private fun candidateScore(sourceSize: Int, tail: ShortArray, start: Int, expected: Int): Double {
+        val distancePenalty = 2.5 * kotlin.math.abs(start - expected).toDouble() / searchRadius
+        return normalizedCorrelation(sourceSize, tail, start) - distancePenalty
+    }
+
+    private fun normalizedCorrelation(sourceSize: Int, tail: ShortArray, start: Int): Double {
+        var dot = 0.0
+        var tailEnergy = 0.0
+        var sourceEnergy = 0.0
+        for (i in 0 until frameSamples) {
+            val a = tail[i].toDouble()
+            val b = sampleAt(sourceSize, start + i).toDouble()
+            dot += a * b
+            tailEnergy += a * a
+            sourceEnergy += b * b
+        }
+        val denominator = sqrt(tailEnergy * sourceEnergy)
+        return if (denominator < 1.0) 0.0 else dot / denominator
+    }
+
+    /** Reuses a bounded scratch array to avoid large allocations in the real-time 20 ms loop. */
+    private fun snapshotSamples(): Int {
+        var skipped = headOffset
+        var written = 0
+        for (frame in queue) {
+            val start = skipped.coerceIn(0, frameSamples)
+            val count = frameSamples - start
+            if (count > 0) {
+                frame.copyInto(sampleScratch, destinationOffset = written, startIndex = start, endIndex = frameSamples)
+                written += count
+            }
+            skipped = 0
+        }
+        return written
+    }
+
+    private fun sampleAt(sourceSize: Int, index: Int): Short =
+        if (index >= 0 && index < sourceSize) sampleScratch[index] else 0
+
+    private fun discardSamples(count: Int) {
+        var remaining = count
+        while (remaining > 0 && queue.isNotEmpty()) {
+            val available = frameSamples - headOffset
+            if (remaining >= available) {
+                queue.removeFirst()
+                remaining -= available
+                headOffset = 0
+            } else {
+                headOffset += remaining
+                remaining = 0
+            }
+        }
+    }
+
+    private fun resetReader() {
+        headOffset = 0
+        nextSearchCenter = 0
+        overlapTail = null
     }
 }

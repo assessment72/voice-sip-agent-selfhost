@@ -20,6 +20,7 @@ class BargeInSimulationTest {
 
     @Test fun `one second burst is paced out at 20 ms per frame`() {
         deliverModelAudio(Sim.pcm24k(1000), playout.generation)
+        playout.finish()
         assertEquals(50, playout.pendingFrames())
         val clock = ManualClock()
         var played = 0

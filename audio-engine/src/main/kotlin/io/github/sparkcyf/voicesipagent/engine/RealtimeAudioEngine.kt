@@ -204,6 +204,7 @@ class RealtimeAudioEngine(
                 else -> emptyList()
             }
             tail.forEach { playout.offerDropOldest(it) }
+            playout.finish()
             output24k.reset()
             output16k.reset()
             output8k.reset()
