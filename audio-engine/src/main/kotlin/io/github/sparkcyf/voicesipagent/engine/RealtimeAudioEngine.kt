@@ -156,6 +156,10 @@ class RealtimeAudioEngine(
     /** Current model-audio playback rate, shared with host adapters using the fallback output path. */
     fun currentPlaybackRate(): Double = effectivePlaybackRate
 
+    /** Number of source frames still held by the bounded local playout buffer. */
+    @Synchronized
+    fun pendingPlayoutFrames(): Int = playout.pendingFrames()
+
     @Synchronized
     fun stop(reason: String = "stopped") {
         if (!started) return
