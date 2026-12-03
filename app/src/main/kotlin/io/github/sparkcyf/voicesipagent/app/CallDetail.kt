@@ -9,6 +9,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import android.media.MediaPlayer
+import java.io.File
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
@@ -24,6 +31,13 @@ internal data class CallDetail(
     val callId: String = "",
     val reanalysis: String = "",
     val reanalysisAt: Long = 0L,
+    val customerAudioPath: String = "",
+    val geminiAudioPath: String = "",
+    val audioSyncStartElapsedNanos: Long = 0L,
+    val audioAnalysis: String = "",
+    val audioAnalysisAt: Long = 0L,
+    val audioSampleRate: Int = 0,
+    val audioDroppedFrames: Long = 0L,
 )
 
 /** Builds the call-detail view from a stored call summary. Absent measurements are shown as «غير متاح», never as zero. */
@@ -72,6 +86,7 @@ internal object CallDetailModel {
             CallDetailLine("SIM uplink: إطارات وصلت للمنفذ", d.long("sim_uplink_frames").takeIf { it > 0 }?.toString() ?: NA),
             CallDetailLine("SIM uplink: الذروة / RMS", if (d.long("sim_uplink_frames") > 0) "${d.long("sim_uplink_peak")} / ${d.data.optDouble("sim_uplink_rms", Double.NaN).let { if (it.isNaN()) NA else String.format(java.util.Locale.US, "%.1f", it) }}" else NA),
             CallDetailLine("مسار الصوت", d.text("audio_route_device").ifBlank { NA }),
+            CallDetailLine("إطارات التسجيل التي لم تُحفظ بسبب ضغط التسجيل", d.long("audioDroppedFrames").toString()),
         )
         val findings = buildList {
             if (measured > 0 && silent.toDouble() / measured >= SILENT_SHARE)
@@ -102,13 +117,44 @@ internal object CallDetailModel {
             CallDetailLine("الانتقال للخطوة التالية", analysis.nextStep.label),
             CallDetailLine("تقييم أداء المساعد", analysis.score?.let { "$it / 100" } ?: NA),
         )
-        return CallDetail(d.text("name").ifBlank { d.text("phone").ifBlank { "مكالمة" } }, lines, findings + analysis.issues, transcript, dialogue, analysis.scoreBreakdown, d.text("callId"), d.text("reanalysis"), d.long("reanalysisAt"))
+        return CallDetail(d.text("name").ifBlank { d.text("phone").ifBlank { "مكالمة" } }, lines, findings + analysis.issues, transcript, dialogue, analysis.scoreBreakdown, d.text("callId"), d.text("reanalysis"), d.long("reanalysisAt"), d.text("customerAudioPath"), d.text("geminiAudioPath"), d.long("audioSyncStartElapsedNanos"), d.text("audioAnalysis"), d.long("audioAnalysisAt"), d.int("audioSampleRate"), d.long("audioDroppedFrames"))
     }
 }
 
 @Composable
 internal fun CallDetailDialog(detail: CallDetail?, onClose: () -> Unit, onReanalyze: () -> Unit = {}, analyzing: Boolean = false, reanalysisStatus: String = "") {
     if (detail == null) return
+    var audioPlayers by remember(detail.callId) { mutableStateOf(emptyList<MediaPlayer>()) }
+    var playingTrack by remember(detail.callId) { mutableStateOf("") }
+    DisposableEffect(detail.callId) {
+        onDispose { audioPlayers.forEach { runCatching { it.release() } } }
+    }
+    fun stopPlayback() {
+        audioPlayers.forEach { runCatching { it.release() } }
+        audioPlayers = emptyList()
+        playingTrack = ""
+    }
+    fun playTracks(files: List<Pair<String, String>>, label: String) {
+        stopPlayback()
+        if (files.isEmpty() || files.any { !File(it.first).isFile }) return
+        runCatching {
+            val players = files.map { MediaPlayer().apply { setDataSource(it.first) } }
+            audioPlayers = players
+            var prepared = 0
+            players.forEach { player ->
+                player.setOnPreparedListener {
+                    prepared++
+                    if (prepared == players.size) {
+                        players.forEach { it.start() }
+                        playingTrack = label
+                    }
+                }
+                player.setOnCompletionListener { if (players.all { !runCatching { it.isPlaying }.getOrDefault(false) }) stopPlayback() }
+                player.prepareAsync()
+            }
+        }.onFailure { stopPlayback() }
+    }
+    fun playTrack(path: String, label: String) = playTracks(listOf(path to label), label)
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("تفاصيل المكالمة: ${detail.title}") },
@@ -128,11 +174,30 @@ internal fun CallDetailDialog(detail: CallDetail?, onClose: () -> Unit, onReanal
                 if (reanalysisStatus.isNotBlank()) Text(reanalysisStatus, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 if (detail.findings.isEmpty()) Text("لا توجد مؤشرات مشكلة في البيانات المسجلة.", style = MaterialTheme.typography.bodySmall)
                 detail.findings.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                if (detail.audioAnalysis.isNotBlank()) {
+                    Text("تقرير فحص الصوت · ${if (detail.audioAnalysisAt > 0) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(detail.audioAnalysisAt)) else ""}", style = MaterialTheme.typography.titleSmall)
+                    Text(detail.audioAnalysis, style = MaterialTheme.typography.bodySmall)
+                }
+                if (detail.customerAudioPath.isNotBlank() || detail.geminiAudioPath.isNotBlank()) {
+                    Text("التسجيلات الصوتية المنفصلة · متزامنة على ساعة monotonic مشتركة", style = MaterialTheme.typography.titleSmall)
+                    if (detail.customerAudioPath.isNotBlank()) TextButton(onClick = { playTrack(detail.customerAudioPath, "customer") }) {
+                        Text(if (playingTrack == "customer") "العميل — قيد التشغيل" else "تشغيل صوت العميل")
+                    }
+                    if (detail.geminiAudioPath.isNotBlank()) TextButton(onClick = { playTrack(detail.geminiAudioPath, "gemini") }) {
+                        Text(if (playingTrack == "gemini") "Gemini — قيد التشغيل" else "تشغيل صوت Gemini")
+                    }
+                    if (detail.customerAudioPath.isNotBlank() && detail.geminiAudioPath.isNotBlank()) TextButton(
+                        onClick = { playTracks(listOf(detail.customerAudioPath to "customer", detail.geminiAudioPath to "gemini"), "both") }) {
+                        Text(if (playingTrack == "both") "المساران متزامنان — قيد التشغيل" else "تشغيل المسارين متزامنين")
+                    }
+                    if (audioPlayers.isNotEmpty()) TextButton(onClick = ::stopPlayback) { Text("إيقاف التسجيل") }
+                    if (detail.audioSyncStartElapsedNanos > 0) Text("معدل العينة: ${detail.audioSampleRate} Hz · مرجع المحاذاة المشترك: ${detail.audioSyncStartElapsedNanos} ns monotonic · إطارات متروكة: ${detail.audioDroppedFrames}", style = MaterialTheme.typography.bodySmall)
+                }
                 Text("الحوار", style = MaterialTheme.typography.titleSmall)
                 Text(detail.transcript.ifBlank { "لا توجد بيانات" }, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("إغلاق") } },
-        dismissButton = { TextButton(onClick = onReanalyze, enabled = !analyzing && detail.transcript.isNotBlank()) { Text(if (analyzing) "جارٍ التحليل…" else "إعادة تحليل المكالمة") } },
+        dismissButton = { TextButton(onClick = onReanalyze, enabled = !analyzing && (detail.transcript.isNotBlank() || detail.customerAudioPath.isNotBlank() || detail.geminiAudioPath.isNotBlank())) { Text(if (analyzing) "جارٍ التحليل…" else "إعادة تحليل المكالمة") } },
     )
 }

@@ -1307,6 +1307,13 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             "cause" to report.cause?.name.orEmpty(), "failureDetail" to report.failureDetail.take(500),
             "inputText" to report.inputText.take(12000), "outputText" to report.outputText.take(12000),
             "conversationTranscript" to report.conversationTranscript.take(24000),
+            "customerAudioPath" to report.customerAudioPath,
+            "geminiAudioPath" to report.geminiAudioPath,
+            "audioSyncStartElapsedNanos" to report.audioSyncStartElapsedNanos,
+            "audioSampleRate" to report.audioSampleRate,
+            "audioDroppedFrames" to report.audioDroppedFrames,
+            "audioAnalysis" to "",
+            "audioAnalysisAt" to 0L,
             "inputFrames" to report.inputFrames, "outputFrames" to report.outputFrames,
             "inputAttempts" to report.inputAttempts, "inputSendFailures" to report.inputSendFailures,
             "outputAudioChunks" to report.outputAudioChunks, "outputAudioBytes" to report.outputAudioBytes,
@@ -1393,6 +1400,13 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
         val call = read("call_summaries", id) ?: error("المكالمة غير موجودة")
         require(call.text("callId").isNotBlank()) { "هذه المكالمة لا تحتوي على معرف اتصال صالح" }
         save("call_summaries", id, mapOf("reanalysis" to result, "reanalysisAt" to System.currentTimeMillis()))
+    }
+
+    internal fun saveCallAudioAnalysis(callId: String, result: String): Boolean {
+        require(callId.isNotBlank() && result.isNotBlank() && result.length <= 8_000)
+        val doc = query("call_summaries") { it.text("callId") == callId }.maxByOrNull { it.long("endedAt") } ?: return false
+        save("call_summaries", doc.id, mapOf("audioAnalysis" to result, "audioAnalysisAt" to System.currentTimeMillis()))
+        return true
     }
 
     fun listCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =

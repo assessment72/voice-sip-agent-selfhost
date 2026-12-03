@@ -183,6 +183,14 @@ gives "CANDIDATE/NOPE", the working audio method, bootloader state, and the reco
 
 ---
 
+## Gemini call recordings and diagnostics
+
+Gemini-handled calls are recorded as two mono WAV tracks (caller input and Gemini audio actually played to the call). Frames are placed on a shared monotonic clock; gaps are represented as silence so the tracks can be played separately or together from the Calls administration screen. Files are stored in the app-private `files/call_recordings/<callId>/` directory and the paths/timing metadata are linked to the call's `callId` in the local database. No raw audio file is sent to Telegram.
+
+After hang-up, the app submits the two recordings and saved transcript to Gemini for a report covering audio/transcription faults and suggested improvements; the report is persisted with the call and forwarded to the configured Telegram report destination. Gemini inline audio submissions are limited to 14 MiB combined. If audio analysis cannot be completed, the app attempts transcript-only analysis and labels that limitation; local call diagnostics remain available. The Calls screen displays a recording/transfer disclosure: operators must obtain any consent or make any disclosure required by local law and organization policy before recording.
+
+Recordings are private to the app sandbox but consume device storage. Each track is capped at two hours per call. Removing app data removes local files, and audio from calls predating this feature cannot be replayed or analyzed from raw audio.
+
 ## App settings
 
 Everything is configured **in the app** (RU/EN toggle at the top, an ⓘ on each item). The only

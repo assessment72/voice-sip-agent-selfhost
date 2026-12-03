@@ -11,6 +11,6 @@ class CallReanalysisTest {
 
     @Test fun `refuses to analyze an empty historical transcript`() {
         val error = runCatching { GeminiCallReanalyzer().analyze("configured", "  ") }.exceptionOrNull()
-        assertTrue(error?.message.orEmpty().contains("تفريغ نصي"))
+        assertTrue(error?.message.orEmpty().contains("نص أو تسجيل"))
     }
 }

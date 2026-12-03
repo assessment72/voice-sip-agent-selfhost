@@ -4,40 +4,54 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
-/** Re-analyzes a saved transcript only; it never places or alters a telephone call. */
+/** Re-analyzes saved call data only; it never places or alters a telephone call. */
 internal class GeminiCallReanalyzer(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .callTimeout(90, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS).build(),
 ) {
-    fun analyze(apiKey: String, transcript: String): String {
+    fun analyze(apiKey: String, transcript: String, audioPaths: List<String> = emptyList()): String {
         require(apiKey.isNotBlank()) { "لم يتم إعداد مفتاح Gemini API." }
-        require(transcript.isNotBlank()) { "لا يوجد تفريغ نصي محفوظ لهذه المكالمة لإعادة تحليله." }
-        val prompt = """أنت محلل جودة مكالمات صوتية. حلل التفريغ المحفوظ التالي دون اختلاق معلومات.
-حدد باختصار: (1) أخطاء أو مشكلات محتملة في الصوت/التعرف على الكلام مع اقتباس الدليل، وميّز بوضوح بين ما يظهر في النص وما لا يمكن الجزم به دون ملف صوت؛ (2) أخطاء المساعد في فهم العميل أو المقاطعة أو الاستجابة؛ (3) تحسينات عملية محددة للحوار؛ (4) تقييم جودة النص وثقتك. إذا كان التفريغ غير كافٍ، اذكر ذلك ولا تخمّن. أجب بالعربية بعناوين واضحة.
-
-التفريغ:
-$transcript"""
+        require(transcript.isNotBlank() || audioPaths.isNotEmpty()) { "لا يوجد نص أو تسجيل محفوظ لإعادة تحليله." }
+        val prompt = """أنت محلل جودة مكالمات صوتية. افحص التسجيلات المرفقة والتفريغ إن توفر، ولا تختلق معلومات.
+اكتب تقريراً بالعربية بعناوين: جودة صوت العميل، جودة صوت Gemini، مشكلات التقطيع/الصمت/التداخل أو تأخر الدور، أخطاء التعرف على الكلام مع أمثلة مسموعة، أخطاء فهم المساعد أو المقاطعة، ثم تحسينات عملية مرتبة حسب الأولوية. اذكر درجة الثقة وما لا يمكن الجزم به. التسجيل الأول إن وجد هو مسار العميل والثاني صوت Gemini؛ المساران محفوظان منفصلين ومتزامنان زمنياً.
+التفريغ النصي:
+${transcript.ifBlank { "غير متاح" }}"""
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        if (audioPaths.isNotEmpty()) {
+            val files = audioPaths.map(::File)
+            require(files.all { it.isFile && it.length() > 44 }) { "ملف تسجيل صوتي غير موجود أو فارغ." }
+            val totalBytes = files.sumOf { it.length() }
+            require(totalBytes <= MAX_INLINE_AUDIO_BYTES) {
+                "حجم التسجيل كبير للإرسال المباشر إلى Gemini؛ أعد التحليل من التفريغ النصي فقط أو قصّر المكالمة."
+            }
+            files.forEach { file ->
+                val encoded = Base64.getEncoder().encodeToString(file.readBytes())
+                parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "audio/wav").put("data", encoded)))
+            }
+        }
         val body = JSONObject()
-            .put("contents", org.json.JSONArray().put(JSONObject().put("role", "user")
-                .put("parts", org.json.JSONArray().put(JSONObject().put("text", prompt)))))
-            .put("generationConfig", JSONObject().put("temperature", 0.2).put("maxOutputTokens", 1200))
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put("generationConfig", JSONObject().put("temperature", 0.2).put("maxOutputTokens", 1600))
             .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-        val request = Request.Builder().url(url).header("x-goog-api-key", apiKey).post(body).build()
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+            .header("x-goog-api-key", apiKey).post(body).build()
         client.newCall(request).execute().use { response ->
             val payload = response.body?.string().orEmpty()
-            if (!response.isSuccessful) error("تعذر إعادة تحليل المكالمة (Gemini HTTP ${response.code}).")
-            val json = JSONObject(payload)
-            val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                ?: error("لم يُرجع Gemini تقرير تحليل.")
-            val result = (0 until parts.length()).mapNotNull { parts.optJSONObject(it)?.optString("text") }
+            if (!response.isSuccessful) error("تعذر تحليل المكالمة (Gemini HTTP ${response.code}).")
+            val responseParts = JSONObject(payload).optJSONArray("candidates")?.optJSONObject(0)
+                ?.optJSONObject("content")?.optJSONArray("parts") ?: error("لم يُرجع Gemini تقرير تحليل.")
+            val result = (0 until responseParts.length()).mapNotNull { responseParts.optJSONObject(it)?.optString("text") }
                 .joinToString("\n").trim()
             require(result.isNotBlank()) { "أعاد Gemini تقريراً فارغاً." }
             result.take(8_000)
         }
     }
+
+    private companion object { const val MAX_INLINE_AUDIO_BYTES = 14L * 1024 * 1024 }
 }

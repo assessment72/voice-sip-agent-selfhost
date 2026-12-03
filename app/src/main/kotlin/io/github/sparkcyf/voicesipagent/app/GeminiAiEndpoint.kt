@@ -148,6 +148,11 @@ internal data class AiCallReport(
     val simUplinkRms: Double? = null,
     val simDownlinkFrames: Long = 0,
     val simAudioRoute: String = "غير متاح",
+    val customerAudioPath: String = "",
+    val geminiAudioPath: String = "",
+    val audioSyncStartElapsedNanos: Long = 0L,
+    val audioSampleRate: Int = 0,
+    val audioDroppedFrames: Long = 0L,
 ) {
     fun telegramMessages(): List<String> {
         val summary = buildString {
@@ -199,6 +204,7 @@ internal class GeminiAiEndpoint(
     private val salesContext: () -> String = { "لا توجد إعدادات تجارية محمّلة." },
     /** Resolves a caller number to a known customer context for incoming calls; null when unknown. */
     private val callerLookup: (String) -> CallContext? = { null },
+    private val recordingFactory: ((String, Long) -> CallAudioRecorder?) = { _, _ -> null },
     private val report: (AiCallReport) -> Unit,
 ) : CallEndpoint {
     override val name = "gemini"
@@ -256,6 +262,7 @@ internal class GeminiAiEndpoint(
             { onHandoffRequested?.invoke() == true },
             { onHangupRequested?.invoke() },
             { (directCellLeg?.media as? DiagnosticsMediaPort)?.diagnostics() },
+            recordingFactory(callId, SystemClock.elapsedRealtimeNanos()),
         ).also { active = it }
     }
 
@@ -425,6 +432,7 @@ internal class GeminiAiEndpoint(
         private val requestHandoff: () -> Boolean,
         private val requestHangup: () -> Unit,
         private val simDiagnostics: () -> io.github.sparkcyf.voicesipagent.voice.MediaDiagnostics?,
+        private val audioRecorder: CallAudioRecorder?,
     ) : AbstractCallLeg(id, "gemini", LegDirection.OUTBOUND, remote, target) {
             companion object {
                 private const val MAX_TRANSCRIPT_CHARS = 24_000
@@ -729,6 +737,7 @@ ${context.salesInfo}
             val turnStats = port.responseStats()
             val speechStats = port.speechStats()
             val sim = simDiagnostics()
+            val recording = audioRecorder?.finish()
             report(AiCallReport(remote.number, context.name.ifBlank { remote.displayName }, context.role, context.company,
                 started, System.currentTimeMillis(), cause, port.inputFrames, port.outputFrames, inputText, outputText,
                 failureDetail, port.inputAttempts, port.inputSendFailures, port.outputAudioChunks, port.outputAudioBytes,
@@ -741,7 +750,10 @@ ${context.salesInfo}
                 uplinkQueuePeakBytes = finalQueuePeak, uplinkBacklogDrops = finalBacklogDrops, geminiSetupMs = firstSetupMs,
                 simUplinkFrames = sim?.framesOut ?: 0L, simUplinkPeak = sim?.peak ?: 0,
                 simUplinkRms = sim?.rms, simDownlinkFrames = sim?.framesIn ?: 0L,
-                simAudioRoute = if (sim != null) "privileged_pcm_socket" else "غير متاح"))
+                simAudioRoute = if (sim != null) "privileged_pcm_socket" else "غير متاح",
+                customerAudioPath = recording?.customer.orEmpty(), geminiAudioPath = recording?.gemini.orEmpty(),
+                audioSyncStartElapsedNanos = recording?.syncStartElapsedNanos ?: 0L,
+                audioSampleRate = recording?.sampleRate ?: 0, audioDroppedFrames = recording?.droppedFrames ?: 0L))
             onEnd()
         }
         private fun appendTranscript(speaker: String, text: String) {
@@ -828,6 +840,7 @@ ${context.salesInfo}
                     engineOutput = null
                     outputFrames++
                     if (firstOutputPlayedAt == null && !isSilent(frame)) firstOutputPlayedAt = SystemClock.elapsedRealtime()
+                    audioRecorder?.geminiFrame(frame, SystemClock.elapsedRealtimeNanos())
                     return frame
                 }
                 if (playbackFrame == null) playbackFrame = output.poll()
@@ -859,9 +872,11 @@ ${context.salesInfo}
                 }
                 outputFrames++
                 if (firstOutputPlayedAt == null) firstOutputPlayedAt = SystemClock.elapsedRealtime()
+                audioRecorder?.geminiFrame(result, SystemClock.elapsedRealtimeNanos())
                 return result
             }
             @Synchronized override fun writeFrame(frame: ShortArray) {
+                audioRecorder?.customerFrame(frame, SystemClock.elapsedRealtimeNanos())
                 startOpeningTurn()
                 val now = SystemClock.elapsedRealtime()
                 inputMeter.add(frame)

@@ -154,6 +154,10 @@ class GatewayRuntime private constructor(context: Context) {
                 direction = ConversationDirection.INCOMING, knownCustomer = true,
             )
         },
+        recordingFactory = { callId, startNanos ->
+            runCatching { CallAudioRecorder(java.io.File(app.filesDir, "call_recordings"), callId, PcmFormat.NARROWBAND.sampleRate, startNanos) }
+                .onFailure { AppLog.w("could not start private call audio recorder", it) }.getOrNull()
+        },
         report = { report ->
             // Snapshot and detach this report from mutable current-call state before persistence.
             val (reportScheduleId, reportCampaignCustomerId) = synchronized(scheduledCallLock) {
@@ -165,6 +169,33 @@ class GatewayRuntime private constructor(context: Context) {
             worker.execute {
                 runCatching { customers.saveCallReport(report, reportScheduleId, reportCampaignCustomerId) }
                     .onFailure { AppLog.w("could not save Gemini call report", it) }
+                val customerAudioPath = trustedRecordingPath(report.customerAudioPath, "customer.wav")
+                val geminiAudioPath = trustedRecordingPath(report.geminiAudioPath, "gemini.wav")
+                val audioPaths = listOf(customerAudioPath, geminiAudioPath).filter(String::isNotBlank)
+                var audioAnalysis = if (audioPaths.size == 2 && settings.geminiApiKey.isNotBlank()) {
+                    runCatching {
+                        GeminiCallReanalyzer().analyze(settings.geminiApiKey, report.conversationTranscript, audioPaths)
+                    }.onFailure { AppLog.w("automatic post-call audio analysis failed", it) }.getOrNull()
+                } else null
+                if (audioPaths.size == 2 && audioAnalysis == null && settings.geminiApiKey.isNotBlank()) {
+                    audioAnalysis = runCatching {
+                        "تعذر تحليل ملفي الصوت؛ أُجري التحليل النصي فقط، ولا يمكن تأكيد جودة الصوت من دون الملفين.\n" +
+                            GeminiCallReanalyzer().analyze(settings.geminiApiKey, report.conversationTranscript)
+                    }.onFailure { AppLog.w("post-call transcript analysis fallback failed", it) }.getOrNull()
+                }
+                if (report.customerAudioPath.isNotBlank() && report.geminiAudioPath.isNotBlank() && audioAnalysis.isNullOrBlank()) {
+                    val quick = CallQualityAnalyzer.analyze(report.conversationTranscript)
+                    audioAnalysis = buildString {
+                        appendLine("لم يكتمل تحليل الصوت بواسطة Gemini؛ هذا فحص نصي/قياسي فقط ولا يحكم على جودة الموجة الصوتية.")
+                        appendLine("مؤشرات مسجلة: صمت ${report.inputSilentFrames} من ${report.inputMeasuredFrames} إطار، فشل رفع ${report.inputSendFailures}، إطارات تسجيل متروكة ${report.audioDroppedFrames}.")
+                        appendLine("المشكلات: ${quick.issues.joinToString("؛ ").ifBlank { "لم يكشف الفحص النصي مشكلات مؤكدة" }}")
+                        append("التحسين التالي: ${quick.nextStep.label}")
+                    }.take(8_000)
+                }
+                audioAnalysis?.takeIf(String::isNotBlank)?.let { completedAnalysis ->
+                    runCatching { customers.saveCallAudioAnalysis(report.callId, completedAnalysis) }
+                        .onFailure { AppLog.w("could not save automatic audio analysis", it) }
+                }
                 val customer = report.number?.let {
                     runCatching { customers.findByPhone(PhoneNumberNormalizer.normalizeYemen(it)) }.getOrNull()
                 }
@@ -211,7 +242,10 @@ class GatewayRuntime private constructor(context: Context) {
                     }
                     reportCampaignCustomerId?.let { customers.advanceCampaign(it) }
                 }.onFailure { AppLog.w("could not process sales follow-up after call", it) }
-                onAiReport?.invoke(report.telegramMessages())
+                val analysisMessages = audioAnalysis?.chunked(3_500)?.mapIndexed { index, chunk ->
+                    "تحليل صوت المكالمة بعد الإنهاء · callId=${report.callId} · ${index + 1}\n$chunk"
+                }.orEmpty()
+                onAiReport?.invoke(report.telegramMessages() + analysisMessages)
                 reportScheduleId?.let { id ->
                     val status = if (report.cause == HangupCause.NORMAL && report.failureDetail.isBlank()) "completed" else "failed"
                     runCatching { customers.updateScheduleStatus(id, status, report.failureDetail.ifBlank { report.cause?.name.orEmpty() }) }
@@ -1341,12 +1375,35 @@ class GatewayRuntime private constructor(context: Context) {
         runCatching { customers.search(query, limit.coerceIn(1, 200)) }.getOrDefault(emptyList())
     fun localCallHistory(phone: String? = null, limit: Int = 50): List<CallHistoryEntry> =
         runCatching { customers.listCallHistory(phone, limit) }.getOrDefault(emptyList())
-    internal fun callDetail(id: String): CallDetail? = runCatching { customers.callDetail(id) }.getOrNull()
+    private fun trustedRecordingPath(path: String, expectedName: String): String {
+        if (path.isBlank()) return ""
+        return runCatching {
+            val root = java.io.File(app.filesDir, "call_recordings").canonicalFile
+            val file = java.io.File(path).canonicalFile
+            val prefix = root.path + java.io.File.separator
+            file.path.takeIf { it.startsWith(prefix) && file.name == expectedName && file.isFile && file.length() > 44 }.orEmpty()
+        }.getOrDefault("")
+    }
+    internal fun callDetail(id: String): CallDetail? = runCatching { customers.callDetail(id)?.let { detail ->
+        detail.copy(
+            customerAudioPath = trustedRecordingPath(detail.customerAudioPath, "customer.wav"),
+            geminiAudioPath = trustedRecordingPath(detail.geminiAudioPath, "gemini.wav"),
+        )
+    } }.getOrNull()
     internal fun reanalyzeCall(id: String): Result<String> = runCatching {
-        val transcript = customers.callTranscriptForReanalysis(id)
-            ?: error("لا يوجد تفريغ نصي محفوظ لهذه المكالمة لإعادة تحليله.")
-        val result = GeminiCallReanalyzer().analyze(settings.geminiApiKey, transcript)
+        val saved = callDetail(id) ?: error("المكالمة غير موجودة")
+        val transcript = saved.transcript
+        val audio = listOf(saved.customerAudioPath, saved.geminiAudioPath).filter(String::isNotBlank)
+        val result = if (audio.size == 2) {
+            runCatching { GeminiCallReanalyzer().analyze(settings.geminiApiKey, transcript, audio) }
+                .recoverCatching { error ->
+                    require(transcript.isNotBlank()) { error.message ?: "تعذر تحليل الملفين الصوتيين" }
+                    "تعذر تحليل الصوت هذه المرة (${error.message ?: "خطأ اتصال"})؛ أُعيد التحليل من التفريغ النصي فقط، ولا يمكن التحقق من جودة الصوت.\n" +
+                        GeminiCallReanalyzer().analyze(settings.geminiApiKey, transcript)
+                }.getOrThrow()
+        } else GeminiCallReanalyzer().analyze(settings.geminiApiKey, transcript)
         customers.saveCallReanalysis(id, result)
+        if (audio.size == 2) customers.saveCallAudioAnalysis(saved.callId, result)
         val callId = customers.callDetail(id)?.callId.orEmpty()
         val chunks = result.chunked(3_500).mapIndexed { index, part ->
             "إعادة تحليل مكالمة محفوظة · callId=$callId\nالجزء ${index + 1}:\n$part"

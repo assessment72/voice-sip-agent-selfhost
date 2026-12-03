@@ -534,6 +534,10 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
             OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("إعادة المحاولة") }
         }
         Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp)) {
+            Text("تنبيه التسجيل والتحليل", style = MaterialTheme.typography.titleMedium)
+            Text("تُحفظ مكالمات Gemini كمسارين صوتيين منفصلين داخل مساحة التطبيق الخاصة، وتُرسل إلى Gemini بعد انتهاء المكالمة لتحليل جودة الصوت والحوار. تأكد من وجود الإذن/الإفصاح المطلوب قبل التسجيل.", style = MaterialTheme.typography.bodySmall)
+        } }
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp)) {
             Text("المكالمات الحالية", style = MaterialTheme.typography.titleMedium)
             Text(health.calls.summary); Text(health.session ?: "لا توجد مكالمة نشطة")
         } }
