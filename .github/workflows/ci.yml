@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - f071db63362c4e382ea0ca63c9c20fc6be6dd0f
+      - feature/local-audio-relay-bounded-full-duplex
   # Run the complete validation suite manually when a phase is ready.
   # Start it from Actions -> CI -> Run workflow.
   workflow_dispatch:
