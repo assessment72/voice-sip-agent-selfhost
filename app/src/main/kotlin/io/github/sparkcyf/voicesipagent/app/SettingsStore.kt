@@ -68,6 +68,8 @@ data class GatewaySettings(
     val telegramAllowedUserId: Long = 0L,
     /** Gemini Developer API key, encrypted with Android Keystore. */
     val geminiApiKey: String = "",
+    /** Route call audio through the authenticated Control Bridge using Opus uplink. */
+    val geminiUseOpusRelay: Boolean = false,
     /** Gemini model used by the direct Live WebSocket client. */
     val geminiModel: String = "gemini-2.5-flash-native-audio-preview-12-2025",
     /** Local telephony playback rate; values outside this range are rejected/clamped. */
@@ -160,6 +162,7 @@ class SettingsStore(context: Context) {
         telegramBotToken = prefs.getString("telegram_bot_token_sealed", null)?.let(::unseal).orEmpty(),
         telegramAllowedUserId = prefs.getLong("telegram_allowed_user_id", 0L).takeIf { it > 0 } ?: 0L,
         geminiApiKey = prefs.getString("gemini_api_key_sealed", null)?.let(::unseal).orEmpty(),
+        geminiUseOpusRelay = prefs.getBoolean("gemini_use_opus_relay", false),
         geminiModel = prefs.getString("gemini_model", "gemini-2.5-flash-native-audio-preview-12-2025")!!,
         geminiSpeechRate = prefs.getFloat("gemini_speech_rate", 1.0f).takeIf { it in 0.80f..1.25f } ?: 1.0f,
         geminiAutoSpeechRate = prefs.getBoolean("gemini_auto_speech_rate", true),
@@ -213,6 +216,7 @@ class SettingsStore(context: Context) {
             .putString("telegram_bot_token_sealed", seal(s.telegramBotToken))
             .putLong("telegram_allowed_user_id", s.telegramAllowedUserId)
             .putString("gemini_api_key_sealed", seal(s.geminiApiKey))
+            .putBoolean("gemini_use_opus_relay", s.geminiUseOpusRelay)
             .putString("gemini_model", s.geminiModel.trim())
             .putFloat("gemini_speech_rate", s.geminiSpeechRate.coerceIn(0.80f, 1.25f))
             .putBoolean("gemini_auto_speech_rate", s.geminiAutoSpeechRate)

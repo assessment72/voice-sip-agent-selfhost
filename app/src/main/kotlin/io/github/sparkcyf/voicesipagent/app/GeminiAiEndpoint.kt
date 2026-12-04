@@ -276,9 +276,20 @@ internal class GeminiAiEndpoint(
     private val callerLookup: (String) -> CallContext? = { null },
     private val recordingFactory: ((String, Long) -> CallAudioRecorder?) = { _, _ -> null },
     private val report: (AiCallReport) -> Unit,
+    private val relayConfig: () -> GeminiRelayConfig? = { null },
+    private val useOpusRelay: () -> Boolean = { false },
 ) : CallEndpoint {
     override val name = "gemini"
-    override val status: EndpointStatus get() = EndpointStatus(apiKey().isNotBlank(), if (apiKey().isBlank()) "Gemini API key not configured" else "Gemini ready")
+    override val status: EndpointStatus get() {
+        val configured = if (useOpusRelay()) configuredRelay() != null else apiKey().isNotBlank()
+        val detail = when {
+            configured && useOpusRelay() -> "Gemini Opus relay ready"
+            configured -> "Gemini ready"
+            useOpusRelay() -> "Gemini Opus relay requires saved Control Bridge settings"
+            else -> "Gemini API key not configured"
+        }
+        return EndpointStatus(configured, detail)
+    }
     private val statuses = CopyOnWriteArrayList<EndpointStatusListener>()
     private val statusProbeRunning = AtomicBoolean(false)
     @Volatile private var handler: ((CallLeg) -> Unit)? = null
@@ -302,6 +313,9 @@ internal class GeminiAiEndpoint(
     )
 
     fun setContext(value: CallContext) { context = value }
+    private fun configuredRelay(): GeminiRelayConfig? = relayConfig()?.takeIf {
+        runCatching { it.webSocketUrl() }.isSuccess
+    }
     fun hasActiveCall(): Boolean = (directCellLeg?.state?.let { it != LegState.ENDED } == true) ||
         (active?.state?.let { it != LegState.ENDED } == true)
 
@@ -328,13 +342,15 @@ internal class GeminiAiEndpoint(
             salesInfo = salesContext(), direction = direction,
             knownCustomer = base.knownCustomer || (direction == ConversationDirection.INCOMING && resolved != null),
         )
+        val relay = if (useOpusRelay()) configuredRelay()
+            ?: error("Gemini Opus relay is enabled but Control Bridge settings are incomplete") else null
         return AiLeg(
             callId, caller, target, scenario,
             apiKey, model, speechRate, autoSpeechRate, report, { if (active?.id == callId) active = null },
             { onHandoffRequested?.invoke() == true },
             { onHangupRequested?.invoke() },
             { ((directCellLeg?.media as? DiagnosticsMediaPort) ?: directCellMedia)?.diagnostics() },
-            recordingFactory(callId, SystemClock.elapsedRealtimeNanos()),
+            recordingFactory(callId, SystemClock.elapsedRealtimeNanos()), relay,
         ).also { active = it }
     }
 
@@ -347,8 +363,9 @@ internal class GeminiAiEndpoint(
     /** Opens a short Live session and reports only after Gemini confirms setupComplete. */
     fun checkConnection(callback: (String) -> Unit) {
         val key = apiKey()
-        if (key.isBlank()) {
-            callback("Gemini Live API غير متصل: لم يتم حفظ مفتاح API.")
+        val relay = if (useOpusRelay()) configuredRelay() else null
+        if ((useOpusRelay() && relay == null) || (!useOpusRelay() && key.isBlank())) {
+            callback("Gemini Live API غير متصل: أكمل إعداد المفتاح أو Control Bridge relay.")
             return
         }
         if (!statusProbeRunning.compareAndSet(false, true)) {
@@ -374,6 +391,7 @@ internal class GeminiAiEndpoint(
             onOutputTranscript = {},
             onReady = { finish("اتصال Gemini Live API ناجح. النموذج: $selectedModel") },
             onClosed = { detail -> finish("Gemini Live API غير متصل: $detail") },
+            relayConfig = relay,
         )
         runCatching { probe.connect() }.onFailure {
             finish("فشل فحص Gemini Live API (${it.javaClass.simpleName}).")
@@ -509,6 +527,7 @@ internal class GeminiAiEndpoint(
         private val requestHangup: () -> Unit,
         private val simDiagnostics: () -> io.github.sparkcyf.voicesipagent.voice.MediaDiagnostics?,
         private val audioRecorder: CallAudioRecorder?,
+        private val relayConfig: GeminiRelayConfig?,
     ) : AbstractCallLeg(id, "gemini", LegDirection.OUTBOUND, remote, target) {
             companion object {
                 private const val MAX_TRANSCRIPT_CHARS = 24_000
@@ -861,7 +880,8 @@ ${context.salesInfo}
                     scheduleCallerSilenceRecovery()
                 },
                 { if (gen == generation.get()) transport.interrupted() },
-                ::recordGeminiServerEvidence)
+                ::recordGeminiServerEvidence,
+                relayConfig = relayConfig)
         }
 
         /** Drops the dead socket and opens a fresh session; the phone call itself stays up. */

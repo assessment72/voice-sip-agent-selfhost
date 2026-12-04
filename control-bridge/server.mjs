@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { handleCrmRoute } from "./crm-routes.mjs";
 import { parseTelegramAdminIds } from "./policies.mjs";
+import { attachGeminiLiveRelay } from "./gemini-live-relay.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -391,6 +392,8 @@ const server = http.createServer(async (req, res) => {
     return json(res, e.status || 500, { error: e.status ? e.message : "internal_error" });
   }
 });
+
+attachGeminiLiveRelay(server, { authenticateDevice: authDevice });
 
 server.listen(PORT, HOST, () => {
   console.log(`Voicx Control Bridge listening on http://${HOST}:${PORT}`);

@@ -1,6 +1,6 @@
 {
   "name": "voicx-control-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,6 +8,10 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node smoke-test.mjs"
+    "test": "node --test gemini-live-relay.test.mjs && node smoke-test.mjs"
+  },
+  "dependencies": {
+    "opusscript": "0.1.1",
+    "ws": "8.23.1"
   }
 }

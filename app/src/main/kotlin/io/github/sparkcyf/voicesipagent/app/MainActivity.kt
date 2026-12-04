@@ -366,6 +366,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
     var telegramBotToken by remember(cur) { mutableStateOf(cur.telegramBotToken) }
     var telegramAllowedUserId by remember(cur) { mutableStateOf(if (cur.telegramAllowedUserId > 0) cur.telegramAllowedUserId.toString() else "") }
     var geminiApiKey by remember(cur) { mutableStateOf(cur.geminiApiKey) }
+    var geminiUseOpusRelay by remember(cur) { mutableStateOf(cur.geminiUseOpusRelay) }
     // Secrets are intentionally never copied from settingsFlow into Compose state or a text field.
     var outreachManusApiKey by remember { mutableStateOf("") }
     var outreachWhatsAppAccessToken by remember { mutableStateOf("") }
@@ -728,6 +729,13 @@ private fun SettingsSection(rt: GatewayRuntime) {
             Text(t("حفظ اتصال Telegram", "Save Telegram connection"))
         }
         OutlinedTextField(value = geminiApiKey, onValueChange = { geminiApiKey = it }, label = { Text(t("مفتاح Gemini API", "Gemini API key")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(t("ضغط الصوت عبر Opus Relay", "Compress audio through Opus relay"))
+            Switch(checked = geminiUseOpusRelay, onCheckedChange = { geminiUseOpusRelay = it })
+        }
+        Text(t("اختياري: يرسل الهاتف صوت Opus منخفض المعدل إلى Control Bridge، الذي يفكّه ويرسله إلى Gemini. احفظ إعدادات الجسر أعلاه، واضبط GEMINI_API_KEY على الخادم؛ لا يلزم إدخال المفتاح في الهاتف عند التفعيل. ترك حقل المفتاح فارغاً يعطّل تحليل التسجيلات الصوتية بعد المكالمة فقط. عند الإيقاف يبقى الاتصال المباشر هو المستخدم.",
+            "Optional: sends low-bitrate Opus from this phone to Control Bridge, which decodes it and forwards PCM to Gemini. Save the bridge settings above and set GEMINI_API_KEY on the server; the key need not be entered on the phone in relay mode. Leaving the phone's key field blank disables only post-call audio-file analysis. When off, direct Gemini connection remains in use."),
+            style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.SpaceBetween) {
             Text(t("سرعة الصوت تلقائية", "Automatic speech speed"))
             Switch(checked = geminiAutoSpeechRate, onCheckedChange = { geminiAutoSpeechRate = it })
@@ -743,7 +751,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
             Text(t("التعديل محلي وقد يغيّر حدة الصوت قليلًا.", "Playback speed is adjusted locally and may slightly change voice pitch."),
                 style = MaterialTheme.typography.bodySmall)
         }
-        Button(onClick = { rt.updateGeminiSettings(geminiApiKey, speechRate = geminiSpeechRate, autoSpeechRate = geminiAutoSpeechRate) }) {
+        Button(onClick = { rt.updateGeminiSettings(geminiApiKey, speechRate = geminiSpeechRate, autoSpeechRate = geminiAutoSpeechRate, useOpusRelay = geminiUseOpusRelay) }) {
             Text(t("حفظ إعداد Gemini وسرعة الصوت", "Save Gemini and speech rate"))
         }
         Section(t("نماذج تعليمات مكالمات المبيعات", "Sales call instruction templates")) {

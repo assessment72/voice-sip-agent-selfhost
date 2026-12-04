@@ -65,6 +65,30 @@ Device requests use that device's own bearer token.
 
 The Android source includes an opt-in `ControlBridgeClient` with authenticated heartbeat, command polling, and result reporting. The device token is encrypted using Android Keystore. `GatewayService` reports heartbeat every 30 seconds and polls the local command queue every 8 seconds while its persistent foreground host is running. The approved command adapter supports only `service.status`, `service.start`, and `service.stop`; start/stop change the phone's SIP/call-takeover switch, while the foreground control host remains alive so it can be started again. It does not initiate or terminate real calls, and it does not change audio settings remotely.
 
+### Optional Gemini Live Opus relay
+
+The Android app can optionally send caller audio through this bridge before it reaches Gemini Live. Direct phone-to-Gemini remains the default. The relay authenticates the WebSocket upgrade against the registered device token, decodes Opus on the bridge host, converts the caller audio to mono PCM16LE at 16 kHz, and forwards it to Gemini Live. Gemini's response is forwarded back to the phone unchanged. Only the caller-to-Gemini direction is Opus-compressed; this does not reduce response-audio traffic.
+
+Set `GEMINI_API_KEY` in the bridge process environment or its private secrets manager. The key is used only by the bridge and is never sent by the Android app. The phone's Gemini key field can be left blank while relay mode is enabled; doing so disables only the separate post-call audio-file analysis, not live calls. `GEMINI_LIVE_MODEL` is optional; when set, it overrides the model selected in the app and must name a model available for Live API use. Leave it blank to honor the app's model selection. Never commit a real key. For a local process, copy the variables from `.env.example` into the process environment; this server does not read `.env` files itself. Docker deployments should pass secrets as environment variables or use the host's secret manager.
+
+Install the pinned dependencies and run the service from `control-bridge/`:
+
+```bash
+npm ci
+npm test
+```
+
+For handset use, configure the app's **Voicx Control API** section with the bridge's HTTPS base URL, the matching device ID, and that device's token; save these settings. Then enable **Compress audio through Opus relay** in the Gemini settings and save. The bridge's built-in listener is plain HTTP, so put it behind a private HTTPS reverse proxy or VPN TLS endpoint. The proxy must preserve WebSocket upgrades and forward this exact path:
+
+```text
+WSS /api/v1/devices/{deviceId}/gemini/live
+Authorization: Bearer <device-token>
+```
+
+The application sends one binary WebSocket message per raw mono Opus packet, encoded at 8 kHz with a 20 ms frame duration. Packets over 1,500 bytes are rejected. The initial Gemini setup JSON and subsequent control messages have a 64 KiB limit. Binary audio is accepted only after Gemini confirms setup completion. The relay decodes each frame, linearly upsamples it to PCM16LE/16 kHz, and sends it as Gemini `realtimeInput.audio`; Gemini response messages are relayed without audio transcoding. A disconnect or 120 seconds without traffic releases the relay session. This custom WebSocket framing is not RTP and does not add retransmission or forward-error correction.
+
+Do not expose the bridge directly to the public internet. Restrict TLS access to a private VPN/overlay or an appropriately protected reverse proxy. Rotate the device token on both the server and phone if it is exposed.
+
 ### Telegram bot control
 
 Set `TELEGRAM_BOT_TOKEN` to the token created with BotFather and `TELEGRAM_ADMIN_IDS` to the numeric Telegram user IDs allowed to control the system. The bot accepts private chats from allowlisted IDs only; groups and all other users are ignored. The Node bridge is the only process that polls `getUpdates` for this bot token—do not run a second copy of the bridge with the same token.

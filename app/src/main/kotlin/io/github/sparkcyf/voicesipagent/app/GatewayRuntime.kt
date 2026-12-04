@@ -138,6 +138,12 @@ class GatewayRuntime private constructor(context: Context) {
     private val gemini = GeminiAiEndpoint(
         apiKey = { settings.geminiApiKey },
         model = { settings.geminiModel },
+        relayConfig = {
+            if (!settings.geminiUseOpusRelay) null else GeminiRelayConfig(
+                settings.controlBridgeUrl, settings.controlBridgeDeviceId, settings.controlBridgeToken,
+            )
+        },
+        useOpusRelay = { settings.geminiUseOpusRelay },
         speechRate = { settings.geminiSpeechRate },
         autoSpeechRate = { settings.geminiAutoSpeechRate },
         salesContext = { salesAdminStore.assistantContext() },
@@ -347,7 +353,7 @@ class GatewayRuntime private constructor(context: Context) {
                 if (!cellular.hasCalls && _health.value.session == null) applyDeferredChanges()
             }
         }
-        AppLog.i("runtime starting ($settings)")
+        AppLog.i("runtime starting (takeover=${settings.takeover}, serverMode=${settings.serverMode}, geminiOpusRelay=${settings.geminiUseOpusRelay})")
         shizuku.addListener { state, svc ->
             val detail = shizuku.detail
             worker.execute {
@@ -942,13 +948,23 @@ class GatewayRuntime private constructor(context: Context) {
         AppLog.i(if (clean.isEmpty()) "Telegram control disabled" else "Telegram bot settings saved")
     }
 
-    fun updateGeminiSettings(apiKey: String, model: String = settings.geminiModel, speechRate: Float = settings.geminiSpeechRate, autoSpeechRate: Boolean = settings.geminiAutoSpeechRate) = worker.execute {
+    fun updateGeminiSettings(apiKey: String, model: String = settings.geminiModel, speechRate: Float = settings.geminiSpeechRate, autoSpeechRate: Boolean = settings.geminiAutoSpeechRate, useOpusRelay: Boolean = settings.geminiUseOpusRelay) = worker.execute {
         val cleanKey = apiKey.trim()
         require(cleanKey.isEmpty() || cleanKey.length >= 20) { "Invalid Gemini API key" }
+        require(!useOpusRelay || (settings.controlBridgeUrl.isNotBlank() &&
+            settings.controlBridgeDeviceId.matches(Regex("[A-Za-z0-9_-]{1,64}")) && settings.controlBridgeToken.length >= 32)) {
+            "Save valid Control Bridge URL, device ID, and device token before enabling the Opus relay"
+        }
         val cleanModel = model.trim().ifEmpty { "gemini-2.5-flash-native-audio-preview-12-2025" }
-        val updated = settings.copy(geminiApiKey = cleanKey, geminiModel = cleanModel, geminiSpeechRate = speechRate.coerceIn(0.80f, 1.25f), geminiAutoSpeechRate = autoSpeechRate)
+        val updated = settings.copy(geminiApiKey = cleanKey, geminiModel = cleanModel, geminiUseOpusRelay = useOpusRelay, geminiSpeechRate = speechRate.coerceIn(0.80f, 1.25f), geminiAutoSpeechRate = autoSpeechRate)
         settingsStore.save(updated); _settings.value = updated
     }
+
+    private fun geminiCallConfigured(): Boolean = if (settings.geminiUseOpusRelay) {
+        settings.controlBridgeUrl.isNotBlank() &&
+            settings.controlBridgeDeviceId.matches(Regex("[A-Za-z0-9_-]{1,64}")) &&
+            settings.controlBridgeToken.length >= 32
+    } else settings.geminiApiKey.isNotBlank()
 
     fun updateGoogleSheetsSettings(spreadsheetId: String, accessToken: String = settings.googleSheetsAccessToken, callback: (String) -> Unit = {}) = worker.execute {
         val updated = settings.copy(googleSheetsSpreadsheetId = spreadsheetId.trim(), googleSheetsAccessToken = accessToken.trim())
@@ -1113,8 +1129,8 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     fun setAiAutoAnswer(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {
-        if (on && settings.geminiApiKey.isBlank()) {
-            callback("تعذر تشغيل الرد الآلي: احفظ مفتاح Gemini API أولاً.")
+        if (on && !geminiCallConfigured()) {
+            callback("تعذر تشغيل الرد الآلي: احفظ مفتاح Gemini أو أكمل إعداد Gemini Opus relay.")
             return@execute
         }
         if (settings.aiAutoAnswer == on && aiAutoAnswerPending == null) {
@@ -1142,7 +1158,7 @@ class GatewayRuntime private constructor(context: Context) {
     fun startAiCall(number: String, name: String, role: String, company: String) = worker.execute {
         if (!outboundCallStarting.compareAndSet(false, true)) { AppLog.w("duplicate outbound AI call request rejected"); return@execute }
         try {
-            require(settings.geminiApiKey.isNotBlank()) { "Gemini API key is not configured" }
+            require(geminiCallConfigured()) { "Configure a Gemini API key or the authenticated Opus relay first" }
             val clean = PhoneNumberNormalizer.normalizeYemen(number)
             check(cellular.status.ready && cellular.hasReadySim() && !cellular.hasCalls && _health.value.session == null) { "SIM or cellular call resource is not ready" }
             check(!hasActiveWork()) { "Another call is already active" }
@@ -1187,7 +1203,7 @@ class GatewayRuntime private constructor(context: Context) {
                 AppLog.w("scheduled call ${schedule.id} deferred because gateway is busy")
                 return@repeat
             }
-            if (settings.geminiApiKey.isBlank() || !cellular.status.ready || !cellular.hasReadySim() || cellular.hasCalls || _health.value.session != null) {
+            if (!geminiCallConfigured() || !cellular.status.ready || !cellular.hasReadySim() || cellular.hasCalls || _health.value.session != null) {
                 customers.deferSchedule(schedule.id.orEmpty(), System.currentTimeMillis() + 60_000L, "call prerequisites are temporarily unavailable")
                 AppLog.w("scheduled call ${schedule.id} deferred until call prerequisites are ready")
                 return@repeat

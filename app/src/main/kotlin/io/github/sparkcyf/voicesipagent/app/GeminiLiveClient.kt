@@ -37,6 +37,7 @@ internal class GeminiLiveClient(
     private val onInterrupted: () -> Unit = {},
     /** Server-origin evidence events; details must not contain transcript contents. */
     private val onServerEvidence: (String, String?) -> Unit = { _, _ -> },
+    private val relayConfig: GeminiRelayConfig? = null,
 ) {
     private val http = OkHttpClient.Builder()
         // 20 ms audio frames are small writes: send each at once instead of letting Nagle batch them.
@@ -69,15 +70,29 @@ internal class GeminiLiveClient(
         private set
 
     private val uplinkStall = UplinkStallDetector()
+    private val opusEncoder = relayConfig?.let {
+        io.github.jaredmdobson.concentus.OpusEncoder(
+            OPUS_SAMPLE_RATE, 1,
+            io.github.jaredmdobson.concentus.OpusApplication.OPUS_APPLICATION_VOIP,
+        ).apply { setBitrate(OPUS_BITRATE) }
+    }
+    private val opusPcm = ShortArray(OPUS_FRAME_SAMPLES)
+    private val opusPacket = ByteArray(MAX_OPUS_PACKET_BYTES)
 
     fun connect() {
-        require(apiKey.isNotBlank()) { "Gemini API key is not configured" }
-        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
-        val request = Request.Builder().url(url).build()
+        val request = if (relayConfig == null) {
+            require(apiKey.isNotBlank()) { "Gemini API key is not configured" }
+            val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+            Request.Builder().url(url).build()
+        } else {
+            Request.Builder().url(relayConfig.webSocketUrl())
+                .header("Authorization", "Bearer ${relayConfig.deviceToken}")
+                .build()
+        }
         connectStartedAt = System.currentTimeMillis()
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                AppLog.i("Gemini Live WebSocket opened (HTTP ${response.code}); sending setup for $model")
+                AppLog.i("Gemini Live WebSocket opened (HTTP ${response.code}, relay=${relayConfig != null}); sending setup for $model")
                 setupTimeout = setupTimer.schedule({
                     if (!setupComplete && !closed) {
                         onClosed("Gemini setup timeout: setupQueued=$setupQueued, no setupComplete received within 20 seconds")
@@ -293,12 +308,13 @@ internal class GeminiLiveClient(
     fun sendPcm8Le(pcm8Le: ByteArray): Boolean = sendPcm8LeDetailed(pcm8Le) == PcmSendStatus.QUEUED
 
     /** Returns the exact local reason for a PCM send result; QUEUED is not a server acknowledgement. */
-    internal fun sendPcm8LeDetailed(pcm8Le: ByteArray): PcmSendStatus {
+    @Synchronized internal fun sendPcm8LeDetailed(pcm8Le: ByteArray): PcmSendStatus {
         if (closed) return PcmSendStatus.CLOSED
         if (pcm8Le.size % 2 != 0) return PcmSendStatus.INVALID_PCM
         val ws = socket ?: return PcmSendStatus.NO_SOCKET
         // Realtime input before setupComplete would precede the setup message on a reconnecting socket.
         if (!setupComplete) return PcmSendStatus.NOT_SETUP
+        if (relayConfig != null) return sendOpusFrame(ws, pcm8Le)
         val bytes = ByteArray(pcm8Le.size * 2)
         var p = 0
         val samples = pcm8Le.size / 2
@@ -339,8 +355,40 @@ internal class GeminiLiveClient(
         return PcmSendStatus.QUEUED
     }
 
+    private fun sendOpusFrame(ws: WebSocket, pcm8Le: ByteArray): PcmSendStatus {
+        if (pcm8Le.size != OPUS_FRAME_SAMPLES * 2) return PcmSendStatus.INVALID_PCM
+        val backlog = ws.queueSize()
+        if (backlog > MAX_OPUS_BACKLOG_BYTES) {
+            if (backlog > peakQueueBytes) peakQueueBytes = backlog
+            if (backlogDrops++ % 50L == 0L) AppLog.w("Gemini relay Opus backlog ${backlog} bytes; dropping frame")
+            if (uplinkStall.refused(System.nanoTime() / 1_000_000L)) {
+                AppLog.w("Gemini relay uplink stalled; cancelling the socket to reconnect")
+                ws.cancel()
+            }
+            return PcmSendStatus.BACKLOG_DROPPED
+        }
+        for (i in opusPcm.indices) {
+            val offset = i * 2
+            opusPcm[i] = ((pcm8Le[offset + 1].toInt() shl 8) or (pcm8Le[offset].toInt() and 0xff)).toShort()
+        }
+        val length = runCatching {
+            opusEncoder!!.encode(opusPcm, 0, OPUS_FRAME_SAMPLES, opusPacket, 0, opusPacket.size)
+        }.getOrElse {
+            AppLog.w("Opus frame encoding failed (${it.javaClass.simpleName})")
+            return PcmSendStatus.INVALID_PCM
+        }
+        if (length !in 1..opusPacket.size) return PcmSendStatus.INVALID_PCM
+        val queued = ws.send(ByteString.of(*opusPacket.copyOf(length)))
+        if (!queued) return PcmSendStatus.SOCKET_REJECTED
+        uplinkStall.accepted()
+        if (backlog > peakQueueBytes) peakQueueBytes = backlog
+        return PcmSendStatus.QUEUED
+    }
+
     /** Estimated caller audio still queued locally in OkHttp, or null without a live socket. */
-    fun pendingSendMs(): Long? = socket?.queueSize()?.let { it / UplinkBacklogPolicy.BYTES_PER_MS }
+    fun pendingSendMs(): Long? = socket?.queueSize()?.let {
+        if (relayConfig == null) it / UplinkBacklogPolicy.BYTES_PER_MS else (it / OPUS_BYTES_PER_MS).toLong()
+    }
 
     /** Hybrid VAD: finalize the current audio turn without disabling server-side VAD. */
     fun sendAudioStreamEnd(): Boolean {
@@ -364,6 +412,12 @@ internal class GeminiLiveClient(
     internal companion object {
         const val WRITE_TIMEOUT_SECONDS = 30L
         const val PING_INTERVAL_SECONDS = 20L
+        private const val OPUS_SAMPLE_RATE = 8_000
+        private const val OPUS_FRAME_SAMPLES = 160
+        private const val OPUS_BITRATE = 12_000
+        private const val MAX_OPUS_PACKET_BYTES = 1_275
+        private const val MAX_OPUS_BACKLOG_BYTES = 720L
+        private const val OPUS_BYTES_PER_MS = 1.8
 
         /**
          * Telephone audio is narrowband and quiet. START_SENSITIVITY_LOW made Gemini miss the start

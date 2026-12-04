@@ -191,6 +191,8 @@ After hang-up, the app submits the two recordings and saved transcript to Gemini
 
 Recordings are private to the app sandbox but consume device storage. Each track is capped at two hours per call. Removing app data removes local files, and audio from calls predating this feature cannot be replayed or analyzed from raw audio.
 
+Gemini Live can optionally use a server-side **Opus relay** for caller audio on constrained uplinks. The setting is off by default; when enabled, the phone sends 8 kHz Opus packets to the authenticated Control Bridge, which decodes and forwards PCM to Gemini. The Gemini API key stays on the bridge host. Setup, TLS/VPN requirements, and packet limits are documented in [`control-bridge/README.md`](control-bridge/README.md#optional-gemini-live-opus-relay).
+
 ## App settings
 
 Everything is configured **in the app** (RU/EN toggle at the top, an ⓘ on each item). The only
