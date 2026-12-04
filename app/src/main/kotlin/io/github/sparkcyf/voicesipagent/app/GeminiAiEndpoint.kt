@@ -21,7 +21,6 @@ import io.github.sparkcyf.voicesipagent.voice.MediaPort
 import io.github.sparkcyf.voicesipagent.voice.Party
 import io.github.sparkcyf.voicesipagent.voice.PcmFormat
 import io.github.sparkcyf.voicesipagent.gateway.AudioRoom
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -29,8 +28,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.sqrt
-import kotlin.math.roundToInt
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,7 +35,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val MAX_PLAYOUT_FRAMES = 5 // 100 ms at 20 ms per telephony frame
+// Hard cap on model audio awaiting playback (30 s, about 480 KB). Gemini delivers a reply faster
+// than it is spoken, so a cap shorter than a reply cuts words out. Barge-in empties it at once.
+private const val MAX_PLAYOUT_FRAMES = 1_500
 
 /** Text-only Gemini helper for customer marketing SMS. Separate from the configured Live audio model. */
 internal class GeminiSmsWriter(private val apiKey: () -> String) {
@@ -94,10 +93,10 @@ internal class GeminiSmsWriter(private val apiKey: () -> String) {
         require(key.isNotBlank()) { "مفتاح Gemini API غير مضبوط" }
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-            .put("generationConfig", JSONObject().put("temperature", 0.65).put("maxOutputTokens", 700))
+            .put("generationConfig", JSONObject().put("temperature", 0.65).put("maxOutputTokens", 4096))
             .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         val url = okhttp3.HttpUrl.Builder().scheme("https").host("generativelanguage.googleapis.com")
-            .addPathSegments("v1beta/models/gemini-2.5-flash:generateContent").addQueryParameter("key", key).build()
+            .addPathSegments("v1beta/models/$GEMINI_TEXT_MODEL:generateContent").addQueryParameter("key", key).build()
         val request = Request.Builder().url(url).post(body).build()
         client.newCall(request).execute().use { response ->
             val responseText = response.body?.string().orEmpty()
@@ -193,6 +192,8 @@ internal data class AiCallReport(
     val geminiResponseTokens: Long? = null,
     val geminiTotalTokens: Long? = null,
     val geminiFirstAudioPromptTokensMs: Long? = null,
+    /** [io.github.sparkcyf.voicesipagent.engine.AudioLatencySnapshot.summary] of the call. */
+    val audioLatency: String = "",
 ) {
     /** Builds privacy-conscious final log lines without phone numbers, names, or transcript text. */
     internal fun finalLogLines(): List<String> {
@@ -206,6 +207,7 @@ internal data class AiCallReport(
             "AI_CALL_TIMING callId=$id aiPortFirstFrameMs=${aiPortFirstFrameMs ?: "na"} websocketFirstAttemptMs=${websocketFirstAttemptMs ?: "na"} websocketFirstQueuedMs=${websocketFirstQueuedMs ?: "na"} firstInputTranscriptMs=${firstInputTranscriptMs ?: "na"}",
             "AI_CALL_GEMINI_PROOF callId=$id perFrameAck=none voiceActivityEvents=$geminiVoiceActivityEvents lastVoiceActivity=$geminiLastVoiceActivity firstVoiceActivityMs=${geminiFirstVoiceActivityMs ?: "na"} usageMetadataEvents=$geminiUsageMetadataEvents promptTokens=${geminiPromptTokens ?: "na"} audioPromptTokens=${geminiAudioPromptTokens ?: "na"} responseTokens=${geminiResponseTokens ?: "na"} totalTokens=${geminiTotalTokens ?: "na"} firstAudioPromptTokensMs=${geminiFirstAudioPromptTokensMs ?: "na"} inputTranscriptions=$geminiServerInputTranscriptionEvents modelTurns=$geminiServerModelTurnEvents turnCompleteEvents=$geminiServerTurnCompleteEvents",
             "AI_CALL_LEVELS callId=$id inputPeakDbfs=${inputPeakDbfs ?: "na"} inputRmsDbfs=${inputRmsDbfs ?: "na"} nearSilent=$inputSilentFrames/$inputMeasuredFrames uplinkQueuePeakBytes=$uplinkQueuePeakBytes uplinkBacklogDrops=$uplinkBacklogDrops simPeak=$simUplinkPeak simRms=${simUplinkRms ?: "na"}",
+            "AI_CALL_LATENCY callId=$id ${audioLatency.ifBlank { "na" }}",
             "AI_CALL_OUTPUT callId=$id audioChunks=$outputAudioChunks audioBytes=$outputAudioBytes framesReturned=$outputFrames dropped=$outputDroppedFrames queuePeak=$outputQueuePeak/$MAX_PLAYOUT_FRAMES simRoute=$simAudioRoute",
         )
     }
@@ -234,10 +236,11 @@ internal data class AiCallReport(
         appendLine("استقبال صوت Gemini: ${outputFrames > 0} (${outputAudioChunks} دفعة، ${outputAudioBytes} بايت؛ ${outputFrames} إطار مشغّل)")
         appendLine("SIM uplink المقاس عند منفذ PCM: $simUplinkFrames إطار؛ الذروة $simUplinkPeak؛ RMS ${simUplinkRms?.let { "%.1f".format(it) } ?: "غير متاح"}")
         appendLine("SIM downlink المقاس عند منفذ PCM: $simDownlinkFrames إطار؛ مسار الصوت: $simAudioRoute")
-        appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء للطابور منخفض التأخير: ${outputQueuePeak}/$MAX_PLAYOUT_FRAMES")
+        appendLine("إطارات صوت أُسقطت: ${outputDroppedFrames}؛ أقصى امتلاء لمخزن تشغيل Gemini: ${outputQueuePeak}/$MAX_PLAYOUT_FRAMES")
         if (inputPeakDbfs != null && inputRmsDbfs != null) {
             appendLine("مستوى صوت العميل الداخل: ذروة ${"%.1f".format(inputPeakDbfs)} dBFS؛ RMS ${"%.1f".format(inputRmsDbfs)} dBFS؛ إطارات شبه صامتة: $inputSilentFrames من $inputMeasuredFrames")
         }
+        if (audioLatency.isNotBlank()) appendLine("أزمنة الصوت (آخر/متوسط/أقصى): $audioLatency")
         appendLine("تراكم الرفع إلى Gemini: ذروة $uplinkQueuePeakBytes بايت؛ إطارات أُسقطت بسبب التراكم: $uplinkBacklogDrops" + (geminiSetupMs?.let { "؛ زمن إعداد Gemini: $it مللي ثانية" } ?: ""))
         // Measure first-response latency from the detected end of caller speech, not from
         // the last continuously streamed input frame (which may occur after Gemini responds).
@@ -283,6 +286,8 @@ internal class GeminiAiEndpoint(
     @Volatile private var context = CallContext()
     @Volatile private var directRoom: AudioRoom? = null
     @Volatile private var directCellLeg: CallLeg? = null
+    /** Kept after the leg unpublishes its media so the final report can still read the counters. */
+    @Volatile private var directCellMedia: DiagnosticsMediaPort? = null
     @Volatile private var directAiLeg: AiLeg? = null
     @Volatile private var directHumanLeg: CallLeg? = null
     @Volatile private var directHandoffCommitted = false
@@ -328,7 +333,7 @@ internal class GeminiAiEndpoint(
             apiKey, model, speechRate, autoSpeechRate, report, { if (active?.id == callId) active = null },
             { onHandoffRequested?.invoke() == true },
             { onHangupRequested?.invoke() },
-            { (directCellLeg?.media as? DiagnosticsMediaPort)?.diagnostics() },
+            { ((directCellLeg?.media as? DiagnosticsMediaPort) ?: directCellMedia)?.diagnostics() },
             recordingFactory(callId, SystemClock.elapsedRealtimeNanos()),
         ).also { active = it }
     }
@@ -382,6 +387,7 @@ internal class GeminiAiEndpoint(
         val cell = cellular.dial(number, caller)
         directRoom?.stop(); directRoom = null
         directCellLeg = cell
+        directCellMedia = null
         directAiLeg = null
         directHumanLeg = null
         directHandoffCommitted = false
@@ -458,6 +464,7 @@ internal class GeminiAiEndpoint(
     }
 
     private fun connectIfReady(cell: CallLeg, ai: CallLeg?) {
+        if (directCellLeg === cell) (cell.media as? DiagnosticsMediaPort)?.let { directCellMedia = it }
         if (ai == null || directHandoffCommitted) return
         if (cell.state == LegState.ENDED || ai.state == LegState.ENDED) {
             directRoom?.stop(); directRoom = null
@@ -486,6 +493,7 @@ internal class GeminiAiEndpoint(
         directRoom?.stop()
         directRoom = null
         directCellLeg = null
+        directCellMedia = null
         directAiLeg = null
         directHumanLeg = null
         directHandoffCommitted = false
@@ -504,6 +512,7 @@ internal class GeminiAiEndpoint(
     ) : AbstractCallLeg(id, "gemini", LegDirection.OUTBOUND, remote, target) {
             companion object {
                 private const val MAX_TRANSCRIPT_CHARS = 24_000
+                private const val LATENCY_LOG_EVERY_FRAMES = 250L // 5 s of caller audio
             }
         private val port = AiPort()
         private val started = System.currentTimeMillis()
@@ -542,8 +551,10 @@ internal class GeminiAiEndpoint(
             EngineClock.SYSTEM,
             RealtimeAudioConfig(
                 maxPlayoutFrames = MAX_PLAYOUT_FRAMES,
+                // A buffered reply is not lateness, so automatic mode keeps the natural rate.
                 playbackRate = if (automaticRateEnabled) 1.0 else speechRate().coerceIn(0.80f, 1.25f).toDouble(),
-                adaptivePlaybackRate = automaticRateEnabled,
+                prebufferFrames = 10, // 200 ms, waited for at most 400 ms
+                speechFramesToInterrupt = 3, // 60 ms, so a line click does not discard a whole reply
             ),
         )
         @Volatile private var failureDetail = ""
@@ -777,7 +788,8 @@ ${context.salesInfo}
 
         private fun createClient(instructions: String, resuming: Boolean): GeminiLiveClient {
             val gen = generation.incrementAndGet()
-            return GeminiLiveClient(key(), model(), instructions, transport::audio,
+            return GeminiLiveClient(key(), model(), instructions,
+                { bytes -> if (gen == generation.get()) transport.audio(bytes) },
                 { text ->
                     if (text.isNotBlank()) firstInputTranscriptMs.compareAndSet(
                         -1L, (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L))
@@ -848,7 +860,7 @@ ${context.salesInfo}
                     transport.turnComplete()
                     scheduleCallerSilenceRecovery()
                 },
-                { transport.interrupted() },
+                { if (gen == generation.get()) transport.interrupted() },
                 ::recordGeminiServerEvidence)
         }
 
@@ -856,6 +868,8 @@ ${context.salesInfo}
         private fun scheduleReconnect(attempt: Int) {
             val dead = client
             client = null
+            // The dropped session's turn is over; let what already arrived finish playing.
+            transport.turnComplete()
             if (dead != null) {
                 priorQueuePeak = maxOf(priorQueuePeak, dead.peakQueueBytes)
                 priorBacklogDrops += dead.backlogDrops
@@ -947,7 +961,8 @@ ${context.salesInfo}
                 geminiAudioPromptTokens = geminiAudioPromptTokens.get().takeIf { it >= 0L },
                 geminiResponseTokens = geminiResponseTokens.get().takeIf { it >= 0L },
                 geminiTotalTokens = geminiTotalTokens.get().takeIf { it >= 0L },
-                geminiFirstAudioPromptTokensMs = geminiFirstAudioPromptTokensMs.get().takeIf { it >= 0L })
+                geminiFirstAudioPromptTokensMs = geminiFirstAudioPromptTokensMs.get().takeIf { it >= 0L },
+                audioLatency = engine.latency().summary())
             finalReport.logFinalReport()
             report(finalReport)
             onEnd()
@@ -1004,6 +1019,7 @@ ${context.salesInfo}
             }
             fun pcmCount(status: PcmSendStatus): Long = pcmStatusCounts.getValue(status).get()
             override fun sendText(text: String): Boolean = client?.sendClientText(text) == true
+            override fun pendingSendMs(): Long? = client?.pendingSendMs()
             override fun endAudioStream(): Boolean = client?.sendAudioStreamEnd() == true
             override fun close(reason: String) { events = null }
             fun audio(bytes: ByteArray) { events?.onAudio(bytes); port.onEngineAudio(bytes) }
@@ -1013,16 +1029,7 @@ ${context.salesInfo}
         }
 
         private inner class AiPort : MediaPort {
-            // Gemini may deliver spoken output in bursts faster than the 20 ms cellular clock.
-            // Keep a bounded sub-second queue and discard stale bursts as a group, rather than
-            // dropping one frame at a time and allowing the call to remain permanently delayed.
-            private val output = ArrayBlockingQueue<ShortArray>(MAX_PLAYOUT_FRAMES)
-            private val outputBuffer = GeminiPcmOutputBuffer(PcmFormat.NARROWBAND.frameSamples)
-            private val frameSamples = PcmFormat.NARROWBAND.frameSamples
-            private var playbackFrame: ShortArray? = null
-            private var playbackNextFrame: ShortArray? = null
-            private var playbackPosition = 0.0
-            private var engineOutput: ShortArray? = null
+            // Holds no audio of its own: the engine's playout buffer is the only downlink buffer.
             @Volatile var inputFrames = 0L
             val inputMeter = AudioLevelMeter()
             @Volatile var inputAttempts = 0L
@@ -1040,54 +1047,22 @@ ${context.salesInfo}
             @Volatile var lastSpeechEndAt: Long? = null
             private var turnSpeechStartedAt: Long? = null
             private var lastSpeechAt: Long? = null
-            private val turnEndGate = GeminiTurnEndGate()
-            private var noiseFloorRms = 80.0
-            private var speechRun = 0
             private var currentTurnFirstOutputAt: Long? = null
             private val turnResponseLatencies = mutableListOf<Long>()
             private val turnSpeechDurations = mutableListOf<Long>()
             override val format = PcmFormat.NARROWBAND
             override val isClockSource = false
             override fun setClockListener(listener: FrameClockListener?) {}
-            @Synchronized override fun readFrame(): ShortArray {
-                engineOutput?.let { frame ->
-                    engineOutput = null
+            /** Downlink pulls straight from the engine, independently of caller capture. */
+            override fun readFrame(): ShortArray {
+                val played = engine.pullOutput()
+                val frame = played ?: format.silence()
+                if (played != null) {
                     outputFrames++
-                    if (firstOutputPlayedAt == null && !isSilent(frame)) firstOutputPlayedAt = SystemClock.elapsedRealtime()
-                    audioRecorder?.geminiFrame(frame, SystemClock.elapsedRealtimeNanos())
-                    return frame
+                    if (firstOutputPlayedAt == null && !isSilent(played)) firstOutputPlayedAt = SystemClock.elapsedRealtime()
                 }
-                if (playbackFrame == null) playbackFrame = output.poll()
-                if (playbackNextFrame == null) playbackNextFrame = output.poll()
-                while (playbackPosition >= frameSamples && playbackNextFrame != null) {
-                    playbackPosition -= frameSamples
-                    playbackFrame = playbackNextFrame
-                    playbackNextFrame = output.poll()
-                }
-                if (playbackFrame == null) return format.silence()
-                val result = ShortArray(frameSamples)
-                val rate = engine.currentPlaybackRate().coerceIn(0.80, 1.25)
-                for (i in result.indices) {
-                    val activeFrame = playbackFrame ?: break
-                    val position = playbackPosition
-                    val index = position.toInt().coerceIn(0, frameSamples - 1)
-                    val fraction = (position - index).coerceIn(0.0, 1.0)
-                    val a = activeFrame[index].toInt()
-                    val b = if (index + 1 < frameSamples) activeFrame[index + 1].toInt()
-                        else playbackNextFrame?.get(0)?.toInt() ?: a
-                    result[i] = (a + (b - a) * fraction).roundToInt()
-                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                    playbackPosition += rate
-                    while (playbackPosition >= frameSamples && playbackNextFrame != null) {
-                        playbackPosition -= frameSamples
-                        playbackFrame = playbackNextFrame
-                        playbackNextFrame = output.poll()
-                    }
-                }
-                outputFrames++
-                if (firstOutputPlayedAt == null) firstOutputPlayedAt = SystemClock.elapsedRealtime()
-                audioRecorder?.geminiFrame(result, SystemClock.elapsedRealtimeNanos())
-                return result
+                audioRecorder?.geminiFrame(frame, SystemClock.elapsedRealtimeNanos())
+                return frame
             }
             @Synchronized override fun writeFrame(frame: ShortArray) {
                 aiPortInputFrames.incrementAndGet()
@@ -1098,9 +1073,9 @@ ${context.salesInfo}
                 val now = SystemClock.elapsedRealtime()
                 inputMeter.add(frame)
                 val before = engine.stats()
-                val result = engine.processFrame(frame) { output ->
-                    engineOutput = output
-                    if (firstOutputQueuedAt == null && !isSilent(output)) firstOutputQueuedAt = now
+                val result = engine.processInput(frame)
+                if (aiPortInputFrames.get() % LATENCY_LOG_EVERY_FRAMES == 0L) {
+                    AppLog.i("AI_CALL_LATENCY_LIVE callId=$id ${engine.latency().summary()}")
                 }
                 val after = engine.stats()
                 inputAttempts = after.inputFrames + after.inputSendFailures
@@ -1133,65 +1108,21 @@ ${context.salesInfo}
                     lastSpeechEndAt?.let { end -> turnResponseLatencies += (now - end).coerceAtLeast(0) }
                 }
                 val stats = engine.stats()
+                if (firstOutputQueuedAt == null && stats.outputFramesQueued > 0) firstOutputQueuedAt = now
                 outputAudioChunks = stats.outputChunks
                 outputAudioBytes = stats.outputBytes
                 outputDroppedFrames = stats.droppedFrames
                 outputQueuePeak = stats.playoutPeak
             }
 
-            @Synchronized fun addOutput(bytes24k: ByteArray) {
-                val now = SystemClock.elapsedRealtime()
-                if (firstOutputAt == null) firstOutputAt = now
-                if (currentTurnFirstOutputAt == null) {
-                    currentTurnFirstOutputAt = now
-                    lastSpeechEndAt?.let { speechEndAt -> turnResponseLatencies += (now - speechEndAt).coerceAtLeast(0) }
-                }
-                outputAudioChunks++
-                outputAudioBytes += bytes24k.size
-                for (frame in outputBuffer.append(bytes24k)) {
-                    if (firstOutputQueuedAt == null) firstOutputQueuedAt = SystemClock.elapsedRealtime()
-                    if (output.remainingCapacity() == 0) {
-                        // The queued burst is now stale. Keep at most the frame currently being
-                        // played, clear the waiting backlog, and continue from the newest audio.
-                        val removed = output.size
-                        output.clear()
-                        playbackNextFrame = null
-                        outputDroppedFrames += removed
-                        AppLog.w("Gemini playback queue reset after reaching ${MAX_PLAYOUT_FRAMES} frames; dropped=$removed")
-                    }
-                    if (!output.offer(frame)) outputDroppedFrames++
-                    outputQueuePeak = maxOf(outputQueuePeak, output.size)
-                }
-            }
             @Synchronized fun interruptOutput() {
-                val discarded = output.size + (if (playbackFrame != null) 1 else 0) + (if (playbackNextFrame != null) 1 else 0)
-                output.clear()
-                playbackFrame = null
-                playbackNextFrame = null
-                playbackPosition = 0.0
-                // A frame may already be staged by the local media adapter but not yet consumed.
-                // Replace it with silence so a server-side interruption cannot leak stale speech.
-                engineOutput = format.silence()
-                outputBuffer.reset()
                 currentTurnFirstOutputAt = null
-                speechRun = 0
                 val now = SystemClock.elapsedRealtime()
                 if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
                 lastSpeechAt = now
-                AppLog.i("Gemini Live output interrupted by caller speech; discarded=$discarded frames")
+                AppLog.i("Gemini Live output interrupted by caller speech; discarded=${engine.pendingPlayoutFrames()} frames")
             }
             @Synchronized fun completeTurn() {
-                // Pad and queue the last non-frame-aligned audio remainder before stats
-                // are finalized; otherwise a short final chunk has no queue/play timestamp.
-                for (frame in outputBuffer.flushPadded()) {
-                    if (firstOutputQueuedAt == null) firstOutputQueuedAt = SystemClock.elapsedRealtime()
-                    if (!output.offer(frame)) {
-                        output.poll()
-                        if (!output.offer(frame)) outputDroppedFrames++
-                        else outputDroppedFrames++
-                    }
-                    outputQueuePeak = maxOf(outputQueuePeak, output.size)
-                }
                 currentTurnFirstOutputAt = null
                 val startedAt = turnSpeechStartedAt
                 val speechEndAt = lastSpeechAt
@@ -1200,13 +1131,10 @@ ${context.salesInfo}
                 }
                 turnSpeechStartedAt = null
                 lastSpeechAt = null
-                turnEndGate.reset()
             }
             @Synchronized fun pendingOutputDurationMs(): Long {
                 val rate = engine.currentPlaybackRate().coerceIn(0.80, 1.25)
-                val currentFrame = if (engineOutput != null && !isSilent(engineOutput!!)) 1 else 0
-                val queuedFrames = engine.pendingPlayoutFrames() + currentFrame
-                return (queuedFrames * 20.0 / rate).toLong()
+                return (engine.pendingPlayoutFrames() * 20.0 / rate).toLong()
             }
 
             @Synchronized fun responseStats(): Triple<Int, Long?, Long?> {
@@ -1216,22 +1144,6 @@ ${context.salesInfo}
             @Synchronized fun speechStats(): Pair<Long?, Long?> {
                 val values = turnSpeechDurations.toList()
                 return Pair(values.lastOrNull(), values.average().takeIf { values.isNotEmpty() }?.toLong())
-            }
-
-            private fun isSpeechLike(frame: ShortArray): Boolean {
-                if (frame.isEmpty()) return false
-                var sumSquares = 0.0
-                var peak = 0
-                for (sample in frame) {
-                    val amplitude = kotlin.math.abs(sample.toInt())
-                    sumSquares += amplitude.toDouble() * amplitude
-                    if (amplitude > peak) peak = amplitude
-                }
-                val rms = sqrt(sumSquares / frame.size)
-                val threshold = maxOf(220.0, noiseFloorRms * 2.8)
-                val speech = rms >= threshold && peak >= 420
-                if (!speech) noiseFloorRms = noiseFloorRms * 0.98 + rms * 0.02
-                return speech
             }
         }
     }

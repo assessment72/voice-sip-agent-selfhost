@@ -36,10 +36,10 @@ ${transcript.ifBlank { "غير متاح" }}"""
         }
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put("generationConfig", JSONObject().put("temperature", 0.2).put("maxOutputTokens", 1600))
+            .put("generationConfig", JSONObject().put("temperature", 0.2).put("maxOutputTokens", 8192))
             .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         val request = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_TEXT_MODEL:generateContent")
             .header("x-goog-api-key", apiKey).post(body).build()
         return client.newCall(request).execute().use { response ->
             val payload = response.body?.string().orEmpty()

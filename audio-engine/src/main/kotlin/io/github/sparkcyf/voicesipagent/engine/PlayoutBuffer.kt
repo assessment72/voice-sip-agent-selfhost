@@ -20,7 +20,7 @@ class PlayoutBuffer(private val frameSamples: Int, private val maxFrames: Int) {
     init { require(frameSamples > 0 && maxFrames > 0) }
 
     private val queue = ArrayDeque<ShortArray>()
-    private val sampleScratch = ShortArray(frameSamples * maxFrames)
+    private val sampleScratch = ShortArray(frameSamples * minOf(maxFrames, WINDOW_FRAMES))
     private val searchRadius = maxOf(1, frameSamples / 4)
     /** Samples already discarded from the first queued telephony frame. */
     private var headOffset = 0
@@ -198,6 +198,8 @@ class PlayoutBuffer(private val frameSamples: Int, private val maxFrames: Int) {
         var skipped = headOffset
         var written = 0
         for (frame in queue) {
+            // The reader only looks a few frames ahead; never copy the whole backlog each tick.
+            if (written + frameSamples > sampleScratch.size) break
             val start = skipped.coerceIn(0, frameSamples)
             val count = frameSamples - start
             if (count > 0) {
@@ -225,6 +227,11 @@ class PlayoutBuffer(private val frameSamples: Int, private val maxFrames: Int) {
                 remaining = 0
             }
         }
+    }
+
+    private companion object {
+        /** Covers the search centre at the fastest rate, the search radius and two frames of look-ahead. */
+        const val WINDOW_FRAMES = 8
     }
 
     private fun resetReader() {

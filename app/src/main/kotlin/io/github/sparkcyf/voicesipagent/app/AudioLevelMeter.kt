@@ -46,8 +46,11 @@ internal class AudioLevelMeter {
  * cellular uplink delays everything that follows it, so Gemini answers many seconds after the caller spoke.
  */
 internal object UplinkBacklogPolicy {
-    /** About two seconds of 16 kHz audio once base64 and JSON framing are included. */
-    const val MAX_QUEUE_BYTES = 96_000L
+    /** One 20 ms frame of 16 kHz audio is about 930 bytes with base64 and JSON framing. */
+    const val BYTES_PER_MS = 46L
+
+    /** About 350 ms of caller audio; beyond that, new frames are skipped instead of queued. */
+    const val MAX_QUEUE_BYTES = 16_000L
 
     fun shouldDrop(queuedBytes: Long): Boolean = queuedBytes > MAX_QUEUE_BYTES
 }

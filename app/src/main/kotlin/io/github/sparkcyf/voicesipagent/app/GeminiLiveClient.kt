@@ -39,6 +39,8 @@ internal class GeminiLiveClient(
     private val onServerEvidence: (String, String?) -> Unit = { _, _ -> },
 ) {
     private val http = OkHttpClient.Builder()
+        // 20 ms audio frames are small writes: send each at once instead of letting Nagle batch them.
+        .socketFactory(NoDelaySocketFactory)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         // The default 10 s write timeout turns a short cellular stall into a fatal
         // SocketTimeoutException that ends the call; tolerate longer stalls and use
@@ -66,6 +68,8 @@ internal class GeminiLiveClient(
     @Volatile var backlogDrops = 0L
         private set
 
+    private val uplinkStall = UplinkStallDetector()
+
     fun connect() {
         require(apiKey.isNotBlank()) { "Gemini API key is not configured" }
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
@@ -86,9 +90,14 @@ internal class GeminiLiveClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                // A late setupComplete or audio must not act on a call that has already ended.
+                if (closed) return
                 runCatching {
                     val message = JSONObject(text)
-                    AppLog.i("Gemini Live server message fields=${message.keys().asSequence().toList().sorted().joinToString(",")}")
+                    // Audio arrives many times a second; logging those would slow the receive thread.
+                    if (!message.has("serverContent")) {
+                        AppLog.i("Gemini Live server message fields=${message.keys().asSequence().toList().sorted().joinToString(",")}")
+                    }
                     val error = message.optJSONObject("error")
                     if (error != null) {
                         onClosed(formatServerError(error))
@@ -101,7 +110,6 @@ internal class GeminiLiveClient(
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                AppLog.i("Gemini Live received binary WebSocket frame (${bytes.size} bytes)")
                 onMessage(webSocket, bytes.utf8())
             }
 
@@ -315,8 +323,14 @@ internal class GeminiLiveClient(
         if (UplinkBacklogPolicy.shouldDrop(backlog)) {
             // Stale audio is worth less than a prompt answer: skip it so the queue can drain.
             if (backlogDrops++ % 50L == 0L) AppLog.w("Gemini Live uplink backlog ${backlog} bytes; dropping frames to stay near real time")
+            if (uplinkStall.refused(System.nanoTime() / 1_000_000L)) {
+                // Waiting for the socket timeout leaves the caller unheard; reconnect now.
+                AppLog.w("Gemini Live uplink stalled; cancelling the socket to reconnect")
+                ws.cancel()
+            }
             return PcmSendStatus.BACKLOG_DROPPED
         }
+        uplinkStall.accepted()
         val queued = ws.send(JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString())
         if (!queued) {
             AppLog.w("Gemini Live rejected an outgoing audio frame")
@@ -324,6 +338,9 @@ internal class GeminiLiveClient(
         }
         return PcmSendStatus.QUEUED
     }
+
+    /** Estimated caller audio still queued locally in OkHttp, or null without a live socket. */
+    fun pendingSendMs(): Long? = socket?.queueSize()?.let { it / UplinkBacklogPolicy.BYTES_PER_MS }
 
     /** Hybrid VAD: finalize the current audio turn without disabling server-side VAD. */
     fun sendAudioStreamEnd(): Boolean {

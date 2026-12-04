@@ -38,6 +38,9 @@ interface ModelTransport {
     /** Sends PCM16LE at [TransportCapabilities.inputRate]. Returns false if it was not accepted. */
     fun sendAudio(pcm: ByteArray): Boolean
     fun sendText(text: String): Boolean
+
+    /** Estimated milliseconds of caller audio not yet written to the network, or null if unknown. */
+    fun pendingSendMs(): Long? = null
     fun endAudioStream(): Boolean
     fun close(reason: String = "stopped")
 }

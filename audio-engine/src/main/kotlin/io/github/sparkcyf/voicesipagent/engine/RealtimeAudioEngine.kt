@@ -16,6 +16,14 @@ data class RealtimeAudioConfig(
     val playbackRate: Double = 1.0,
     val adaptivePlaybackRate: Boolean = false,
     val lateAudioTimeoutMs: Long = 3_000L,
+    /** Caller silence after a local barge-in that releases the late-audio gate if the model never confirmed it. */
+    val bargeInReleaseSilenceFrames: Int = 50,
+    /** How long after the last chunk an unfinished model turn still counts as speaking. */
+    val modelActiveWindowMs: Long = 400L,
+    /** Frames collected before a turn starts, or restarts after running dry; 0 plays at once. */
+    val prebufferFrames: Int = 0,
+    /** Longest a waiting frame is held back while the prebuffer fills. */
+    val maxPrebufferWaitMs: Long = 400L,
 ) {
     init {
         require(frameSamples > 0)
@@ -23,6 +31,10 @@ data class RealtimeAudioConfig(
         require(speechFramesToInterrupt > 0)
         require(playbackRate > 0.0)
         require(lateAudioTimeoutMs >= 0)
+        require(bargeInReleaseSilenceFrames > 0)
+        require(modelActiveWindowMs >= 0)
+        require(prebufferFrames in 0..maxPlayoutFrames)
+        require(maxPrebufferWaitMs >= 0)
     }
 }
 
@@ -80,6 +92,19 @@ class RealtimeAudioEngine(
     private var outputFramesPlayed = 0L
     @Volatile private var effectivePlaybackRate = config.playbackRate
     private var localInterruptions = 0L
+    private var latency = AudioLatencySnapshot()
+    private var turnOpen = false
+    private var playedInTurn = false
+    private var gateArmed = false
+    private var quietRun = 0
+    private var lastInputAt: Long? = null
+    private var lastSpeechAt: Long? = null
+    private var speechRunStartedAt = 0L
+    private var lastChunkAt = 0L
+    private var turnFirstAudioAt: Long? = null
+    private var localFlushAt: Long? = null
+    private var buffering = false
+    private var bufferingSince: Long? = null
     private val reconnectExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor {
         Thread(it, "voicx-audio-reconnect").apply { isDaemon = true }
     }
@@ -95,47 +120,140 @@ class RealtimeAudioEngine(
     fun sendText(text: String): Boolean = transport.sendText(text)
 
     /**
-     * Processes exactly one telephony frame. This method is intentionally non-blocking: a false
-     * return from the model transport is counted and the caller still receives the next frame.
+     * One lock-step tick: [processInput] followed by [pullOutput]. Hosts with independent capture
+     * and playback paths call those two directly.
      */
-    @Synchronized
     fun processFrame(input: ShortArray, sink: AudioFrameSink): AudioFrameResult {
+        val result = processInput(input)
+        val output = pullOutput()
+        sink.writeFrame(output ?: ShortArray(config.frameSamples))
+        return result.copy(outputWasSilence = output == null)
+    }
+
+    /**
+     * Uplink half: detects barge-in, then hands the frame to the transport without queueing it here.
+     * The transport call runs outside the engine lock so it never stalls model audio or playback.
+     */
+    fun processInput(input: ShortArray): AudioFrameResult {
         require(input.size == config.frameSamples) {
             "Expected ${config.frameSamples} samples, got ${input.size}"
         }
-        val callerSpeech = detector.isSpeech(input)
-        if (callerSpeech) speechRun++ else speechRun = 0
-        val interrupted = callerSpeech && speechRun >= config.speechFramesToInterrupt && !playout.isEmpty()
-        if (interrupted) {
-            playout.interrupt()
-            lateAudio.arm(clock.nowMs())
-            localInterruptions++
+        var callerSpeech = false
+        var interrupted = false
+        synchronized(this) {
+            val now = clock.nowMs()
+            lastInputAt?.let { latency = latency.copy(uplinkGapMs = latency.uplinkGapMs.add(now - it)) }
+            lastInputAt = now
+            callerSpeech = detector.isSpeech(input)
+            if (callerSpeech) {
+                if (speechRun == 0) speechRunStartedAt = now
+                speechRun++
+                quietRun = 0
+                lastSpeechAt = now
+            } else {
+                speechRun = 0
+                // A cough or line noise the model never treated as speech must not mute its reply.
+                if (gateArmed && ++quietRun >= config.bargeInReleaseSilenceFrames) releaseGate()
+            }
+            // The model may still be speaking while the buffer is momentarily empty between chunks.
+            val modelStreaming = turnOpen && now - lastChunkAt <= config.modelActiveWindowMs
+            interrupted = callerSpeech && speechRun >= config.speechFramesToInterrupt && !gateArmed &&
+                (!playout.isEmpty() || modelStreaming)
+            if (interrupted) {
+                // Only an unfinished turn can still have audio in flight.
+                if (turnOpen) {
+                    lateAudio.arm(now)
+                    gateArmed = true
+                    quietRun = 0
+                    localFlushAt = now
+                }
+                flushOutput()
+                localInterruptions++
+                latency = latency.copy(bargeInStopMs = latency.bargeInStopMs.add(now - speechRunStartedAt))
+            }
         }
 
+        val sendStarted = System.nanoTime()
         val accepted = transport.sendAudio(encodeInput(input))
-        if (accepted) inputFrames++ else inputSendFailures++
+        val sendUs = (System.nanoTime() - sendStarted) / 1_000L
+        val backlogMs = transport.pendingSendMs()
+        synchronized(this) {
+            if (accepted) inputFrames++ else inputSendFailures++
+            latency = latency.copy(
+                uplinkSendUs = latency.uplinkSendUs.add(sendUs),
+                uplinkBacklogMs = backlogMs?.let { latency.uplinkBacklogMs.add(it) } ?: latency.uplinkBacklogMs,
+            )
+        }
+        return AudioFrameResult(callerSpeech, interrupted, true)
+    }
 
+    /** Downlink half: the next 20 ms of model audio, or null when there is nothing to play. */
+    @Synchronized
+    fun pullOutput(): ShortArray? {
         effectivePlaybackRate = if (config.adaptivePlaybackRate) {
             AdaptivePlaybackRatePolicy.next(effectivePlaybackRate, playout.pendingFrames())
         } else config.playbackRate
-        val output = playout.read(effectivePlaybackRate)
+        val pending = playout.pendingFrames()
+        val output = if (holdForPrebuffer(pending)) null else playout.read(effectivePlaybackRate)
         if (output == null) {
-            sink.writeFrame(ShortArray(config.frameSamples))
-        } else {
-            outputFramesPlayed++
-            sink.writeFrame(output)
+            if (turnOpen && playedInTurn) buffering = config.prebufferFrames > 0
+            if (turnOpen && playedInTurn && !gateArmed) {
+                latency = latency.copy(underrunTicks = latency.underrunTicks + 1)
+            }
+            return null
         }
-        return AudioFrameResult(callerSpeech, interrupted, output == null)
+        outputFramesPlayed++
+        playedInTurn = true
+        latency = latency.copy(bufferedMs = latency.bufferedMs.add(pending * FRAME_MS))
+        turnFirstAudioAt?.let {
+            latency = latency.copy(firstPlayMs = latency.firstPlayMs.add(clock.nowMs() - it))
+            turnFirstAudioAt = null
+        }
+        return output
+    }
+
+    /** On a slow network a few longer pauses are far easier to follow than constant stutter. */
+    private fun holdForPrebuffer(pending: Int): Boolean {
+        if (!buffering) return false
+        val since = bufferingSince
+        val waitedOut = since != null && clock.nowMs() - since >= config.maxPrebufferWaitMs
+        if (!turnOpen || pending >= config.prebufferFrames || waitedOut) {
+            buffering = false
+            bufferingSince = null
+            return false
+        }
+        if (since == null && pending > 0) bufferingSince = clock.nowMs()
+        return true
     }
 
     @Synchronized
+    fun latency(): AudioLatencySnapshot = latency
+
+    @Synchronized
     fun resetOutput() {
+        flushOutput()
+        releaseGate()
+        turnOpen = false
+        localFlushAt = null
+        speechRun = 0
+    }
+
+    /** Silences the model now: queued frames and partial converter state are all discarded. */
+    private fun flushOutput() {
         playout.interrupt()
         output24k.reset()
         output16k.reset()
         output8k.reset()
+        playedInTurn = false
+        turnFirstAudioAt = null
+        buffering = false
+        bufferingSince = null
+    }
+
+    private fun releaseGate() {
         lateAudio.disarm()
-        speechRun = 0
+        gateArmed = false
+        quietRun = 0
     }
 
     @Synchronized
@@ -177,7 +295,21 @@ class RealtimeAudioEngine(
         synchronized(this) {
             outputChunks++
             outputBytes += pcm.size
-            if (lateAudio.shouldDiscard(clock.nowMs())) return
+            val now = clock.nowMs()
+            if (lateAudio.shouldDiscard(now)) return
+            gateArmed = false
+            if (!turnOpen) {
+                turnOpen = true
+                playedInTurn = false
+                turnFirstAudioAt = now
+                buffering = config.prebufferFrames > 0
+                bufferingSince = null
+                lastSpeechAt?.let { latency = latency.copy(responseMs = latency.responseMs.add(now - it)) }
+                lastSpeechAt = null
+            } else {
+                latency = latency.copy(downlinkGapMs = latency.downlinkGapMs.add(now - lastChunkAt))
+            }
+            lastChunkAt = now
             val frames = when (transport.capabilities.outputRate) {
                 8_000 -> output8k.append(pcm)
                 16_000 -> output16k.append(pcm)
@@ -193,9 +325,8 @@ class RealtimeAudioEngine(
 
     override fun onInterrupted() {
         synchronized(this) {
-            playout.interrupt()
-            lateAudio.disarm()
-            speechRun = 0
+            localFlushAt?.let { latency = latency.copy(bargeInConfirmMs = latency.bargeInConfirmMs.add(clock.nowMs() - it)) }
+            resetOutput()
         }
     }
 
@@ -212,7 +343,9 @@ class RealtimeAudioEngine(
             output24k.reset()
             output16k.reset()
             output8k.reset()
-            lateAudio.disarm()
+            releaseGate()
+            turnOpen = false
+            localFlushAt = null
             speechRun = 0
         }
     }
@@ -230,6 +363,10 @@ class RealtimeAudioEngine(
                 }
             }, delay, TimeUnit.MILLISECONDS)
         }
+    }
+
+    private companion object {
+        const val FRAME_MS = 20L
     }
 
     private fun encodeInput(frame: ShortArray): ByteArray = when (transport.capabilities.inputRate) {
