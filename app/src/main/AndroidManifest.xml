@@ -66,6 +66,17 @@
                 android:value="Keeps a SIP registration alive to bridge cellular calls to a PBX" />
         </service>
 
+        <!-- Official Android notification access used only for WhatsApp message notifications. -->
+        <service
+            android:name=".WhatsAppNotificationListenerService"
+            android:exported="true"
+            android:label="WhatsApp clinic bridge"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

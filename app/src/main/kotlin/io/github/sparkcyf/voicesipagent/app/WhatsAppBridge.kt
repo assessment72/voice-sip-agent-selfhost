@@ -1,0 +1,201 @@
+package io.github.sparkcyf.voicesipagent.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Bundle
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+private const val WHATSAPP_PACKAGE = "com.whatsapp"
+const val DEFAULT_WHAUTO_ENDPOINT = "https://orthopedic-clinic-dr-anwar-r3bijdsly-assessment72s-projects.vercel.app/api/whatsapp/whauto"
+private const val PREFS = "whatsapp_bridge"
+private const val QUEUE_KEY = "queue"
+private const val SEEN_KEY = "seen"
+private const val MAX_QUEUE = 100
+private const val MAX_SEEN = 300
+
+class WhatsAppBridgeStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val lock = Any()
+
+    fun enqueue(message: JSONObject) = synchronized(lock) {
+        val queue = readArray(QUEUE_KEY)
+        if ((0 until queue.length()).any { queue.optJSONObject(it)?.optString("id") == message.optString("id") }) return
+        queue.put(message)
+        while (queue.length() > MAX_QUEUE) queue.remove(0)
+        write(QUEUE_KEY, queue)
+    }
+
+    fun snapshot(): List<JSONObject> = synchronized(lock) {
+        val queue = readArray(QUEUE_KEY)
+        (0 until queue.length()).mapNotNull { queue.optJSONObject(it) }
+    }
+
+    fun remove(id: String) = synchronized(lock) {
+        val old = readArray(QUEUE_KEY)
+        val next = JSONArray()
+        for (i in 0 until old.length()) if (old.optJSONObject(i)?.optString("id") != id) next.put(old.get(i))
+        write(QUEUE_KEY, next)
+    }
+
+    fun hasSeen(id: String) = synchronized(lock) { (0 until readArray(SEEN_KEY).length()).any { readArray(SEEN_KEY).optString(it) == id } }
+
+    fun markSeen(id: String) = synchronized(lock) {
+        val seen = readArray(SEEN_KEY)
+        if ((0 until seen.length()).any { seen.optString(it) == id }) return
+        seen.put(id)
+        while (seen.length() > MAX_SEEN) seen.remove(0)
+        write(SEEN_KEY, seen)
+    }
+
+    fun pendingCount() = snapshot().size
+
+    private fun readArray(key: String) = runCatching { JSONArray(prefs.getString(key, "[]")) }.getOrDefault(JSONArray())
+    private fun write(key: String, value: JSONArray) { prefs.edit().putString(key, value.toString()).apply() }
+}
+
+object WhatsAppBridge {
+    fun notificationAccessEnabled(context: Context): Boolean = runCatching {
+        val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
+        enabled.split(':').mapNotNull { ComponentName.unflattenFromString(it) }.any { it.packageName == context.packageName }
+    }.getOrDefault(false)
+
+    fun openNotificationAccessSettings(context: Context) = runCatching {
+        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun pendingCount(context: Context) = WhatsAppBridgeStore(context).pendingCount()
+}
+
+class WhatsAppNotificationListenerService : NotificationListenerService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var store: WhatsAppBridgeStore
+    private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+    private lateinit var connectivity: ConnectivityManager
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { drainQueue() }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        store = WhatsAppBridgeStore(this)
+        connectivity = getSystemService(ConnectivityManager::class.java)
+        runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
+        createReplyChannel()
+        drainQueue()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName != WHATSAPP_PACKAGE) return
+        val settings = SettingsStore(this).load()
+        if (!settings.whatsappEnabled) return
+        val data = extract(sbn) ?: return
+        if (store.hasSeen(data.optString("id"))) return
+        store.markSeen(data.optString("id"))
+        store.enqueue(data)
+        drainQueue()
+    }
+
+    private fun extract(sbn: StatusBarNotification): JSONObject? {
+        val extras = sbn.notification.extras ?: Bundle()
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim().orEmpty()
+        if (title.isBlank() || text.isBlank()) return null
+        val group = extras.getCharSequence("android.subText")?.toString()?.trim().orEmpty()
+            .takeIf { it.isNotBlank() && it != title }
+        val stable = sha256(listOf(sbn.key, title, text, group.orEmpty()).joinToString("\u0000"))
+        return JSONObject().apply {
+            put("id", stable)
+            put("senderName", title)
+            put("messageText", text)
+            put("groupName", group ?: JSONObject.NULL)
+            put("receivedAt", sbn.postTime)
+            put("source", "voicx-android")
+        }
+    }
+
+    private fun drainQueue() {
+        scope.launch {
+            val settings = SettingsStore(this@WhatsAppNotificationListenerService).load()
+            if (!settings.whatsappEnabled) return@launch
+            for (message in store.snapshot()) {
+                val id = message.optString("id")
+                try {
+                    val reply = send(settings, message)
+                    store.remove(id)
+                    if (reply.isNotBlank()) showReply(message.optString("senderName"), reply)
+                } catch (e: Exception) {
+                    AppLog.w("WhatsApp bridge delivery deferred: ${e.javaClass.simpleName}")
+                    break
+                }
+            }
+        }
+    }
+
+    private fun send(settings: GatewaySettings, message: JSONObject): String {
+        val payload = JSONObject(message.toString()).apply {
+            put("sender", optString("senderName"))
+            put("message", optString("messageText"))
+            put("group", opt("groupName"))
+        }
+        val requestBuilder = Request.Builder().url(settings.whatsappEndpoint)
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8"))
+            .header("Accept", "application/json")
+        if (settings.whatsappToken.isNotBlank()) requestBuilder.header("X-Voicx-WhatsApp-Token", settings.whatsappToken)
+        http.newCall(requestBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful) error("HTTP ${response.code}")
+            val body = response.body?.string().orEmpty()
+            return runCatching { JSONObject(body).optString("reply") }.getOrDefault("").trim()
+        }
+    }
+
+    private fun showReply(sender: String, reply: String) {
+        val notification = NotificationCompat.Builder(this, REPLY_CHANNEL)
+            .setSmallIcon(R.drawable.ic_gateway)
+            .setContentTitle("رد العيادة${if (sender.isBlank()) "" else " — $sender"}")
+            .setContentText(reply)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(reply))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(reply.hashCode(), notification)
+    }
+
+    private fun createReplyChannel() {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(REPLY_CHANNEL, "WhatsApp clinic replies", NotificationManager.IMPORTANCE_HIGH)
+        )
+    }
+
+    override fun onDestroy() {
+        runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
+        scope.cancel(); http.dispatcher.cancelAll(); http.connectionPool.evictAll(); super.onDestroy()
+    }
+
+    companion object {
+        private const val REPLY_CHANNEL = "whatsapp_replies"
+        private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+}

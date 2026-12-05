@@ -215,6 +215,7 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
             Text(h.session ?: t("Нет активной сессии", "No active session"))
         }
         SettingsSection(rt)
+        WhatsAppSettingsSection(rt)
         Section(t("سجل تشغيل التطبيق", "Application log")) {
             val context = LocalContext.current
             val logText = log.joinToString("\n")
@@ -293,6 +294,53 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
         DonateFooter()
         }
     }
+    }
+}
+
+@Composable
+private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
+    val cur by rt.settingsFlow.collectAsState()
+    val context = LocalContext.current
+    var endpoint by remember(cur) { mutableStateOf(cur.whatsappEndpoint) }
+    var token by remember(cur) { mutableStateOf(cur.whatsappToken) }
+    var result by remember { mutableStateOf("") }
+    Section(t("جسر إشعارات WhatsApp", "WhatsApp notification bridge")) {
+        Text(
+            t("يقرأ إشعارات WhatsApp الرسمية فقط، ثم يرسل اسم المرسل والرسالة والمجموعة إلى خادم العيادة. لا يغيّر SIP أو Gemini أو المكالمات. يعمل بعد منح صلاحية الوصول إلى الإشعارات.",
+                "Reads official WhatsApp notifications only, then sends sender, message and group to the clinic server. It does not change SIP, Gemini or calls. Enable notification access below."),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Toggle(t("تفعيل الجسر", "Enable bridge"), cur.whatsappEnabled, {
+            rt.updateWhatsAppSettings(it, endpoint, token)
+        })
+        Text(
+            if (WhatsAppBridge.notificationAccessEnabled(context))
+                t("صلاحية قراءة الإشعارات مفعّلة", "Notification access is enabled")
+            else t("صلاحية قراءة الإشعارات غير مفعّلة", "Notification access is not enabled"),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(onClick = { WhatsAppBridge.openNotificationAccessSettings(context) }) {
+            Text(t("فتح صلاحية إشعارات Android", "Open Android notification access"))
+        }
+        Field(t("عنوان الخادم", "Server endpoint"), endpoint) { endpoint = it }
+        OutlinedTextField(
+            value = token, onValueChange = { token = it },
+            label = { Text(t("مفتاح الاتصال (اختياري)", "Connection token (optional)")) },
+            visualTransformation = PasswordVisualTransformation(), singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(t("يُخزّن المفتاح عبر Android Keystore. الرسائل غير المرسلة تُحفظ محلياً حتى عودة الإنترنت، مع منع التكرار.",
+            "The token is encrypted with Android Keystore. Failed deliveries are queued locally until connectivity returns, with duplicate protection."),
+            style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { rt.updateWhatsAppSettings(cur.whatsappEnabled, endpoint, token); result = t("تم حفظ إعدادات WhatsApp", "WhatsApp settings saved") }) {
+                Text(t("حفظ", "Save"))
+            }
+            OutlinedButton(onClick = { result = t("رسائل معلقة: ${WhatsAppBridge.pendingCount(context)}", "Pending messages: ${WhatsAppBridge.pendingCount(context)}") }) {
+                Text(t("حالة الطابور", "Queue status"))
+            }
+        }
+        if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
     }
 }
 

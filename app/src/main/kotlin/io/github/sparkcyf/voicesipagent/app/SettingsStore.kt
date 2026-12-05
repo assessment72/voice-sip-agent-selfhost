@@ -104,6 +104,11 @@ data class GatewaySettings(
     val whatsappTemplateLanguage: String = "ar",
     /** UI language: "ru" or "en". Pure UI preference, no SIP restart. */
     val uiLanguage: String = "ru",
+    /** WhatsApp notification bridge switch; independent from SIP/call takeover. */
+    val whatsappEnabled: Boolean = false,
+    val whatsappEndpoint: String = DEFAULT_WHAUTO_ENDPOINT,
+    /** Optional API token, encrypted with Android Keystore. */
+    val whatsappToken: String = "",
 ) {
     val sipConfigured: Boolean get() =
         serverMode || (server.isNotBlank() && username.isNotBlank() && password.isNotEmpty())
@@ -184,6 +189,9 @@ class SettingsStore(context: Context) {
         // First run (key absent): default to the system language — Russian locale → "ru",
         // anything else → "en". Once the user picks a language it is saved and always wins.
         uiLanguage = prefs.getString("ui_lang", null) ?: systemDefaultUiLang(),
+        whatsappEnabled = prefs.getBoolean("whatsapp_enabled", false),
+        whatsappEndpoint = prefs.getString("whatsapp_endpoint", DEFAULT_WHAUTO_ENDPOINT) ?: DEFAULT_WHAUTO_ENDPOINT,
+        whatsappToken = prefs.getString("whatsapp_token_sealed", null)?.let(::unseal).orEmpty(),
     )
 
     fun save(s: GatewaySettings) {
@@ -236,6 +244,9 @@ class SettingsStore(context: Context) {
             .putString("whatsapp_graph_version", s.whatsappGraphVersion.trim())
             .putString("whatsapp_template_language", s.whatsappTemplateLanguage.trim())
             .putString("ui_lang", s.uiLanguage)
+            .putBoolean("whatsapp_enabled", s.whatsappEnabled)
+            .putString("whatsapp_endpoint", s.whatsappEndpoint.trim().ifBlank { DEFAULT_WHAUTO_ENDPOINT })
+            .putString("whatsapp_token_sealed", seal(s.whatsappToken))
             .apply()
     }
 
