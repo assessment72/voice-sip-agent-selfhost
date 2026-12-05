@@ -258,7 +258,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             put("group", opt("groupName"))
         }
         val requestBuilder = Request.Builder().url(settings.whatsappEndpoint)
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8"))
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .header("Accept", "application/json")
         if (settings.whatsappToken.isNotBlank()) requestBuilder.header("X-Voicx-WhatsApp-Token", settings.whatsappToken)
         http.newCall(requestBuilder.build()).execute().use { response ->
