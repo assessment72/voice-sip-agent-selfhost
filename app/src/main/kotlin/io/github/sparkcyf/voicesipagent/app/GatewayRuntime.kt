@@ -1127,17 +1127,32 @@ class GatewayRuntime private constructor(context: Context) {
         callback(runCatching { customers.saveCallInstructionTemplate(stage, instruction) }
             .fold({ "تم حفظ نموذج تعليمات الاتصال في SQLite." }, { "تعذر حفظ النموذج: ${it.message ?: it.javaClass.simpleName}" }))
     /** WhatsApp notification bridge settings are isolated from gateway/SIP lifecycle. */
-    fun updateWhatsAppSettings(enabled: Boolean, endpoint: String, token: String) = worker.execute {
+    fun updateWhatsAppSettings(enabled: Boolean, endpoint: String, token: String, repliesEnabled: Boolean = settings.whatsappRepliesEnabled) = worker.execute {
         val cleanEndpoint = endpoint.trim().trimEnd('/').ifBlank { DEFAULT_WHAUTO_ENDPOINT }
         val parsed = runCatching { java.net.URI(cleanEndpoint) }.getOrNull()
         require(parsed?.scheme.equals("https", ignoreCase = true) && !parsed?.host.isNullOrBlank() &&
             parsed?.userInfo == null && parsed?.query == null && parsed?.fragment == null) {
             "WhatsApp endpoint must be a valid HTTPS URL"
         }
-        val updated = settings.copy(whatsappEnabled = enabled, whatsappEndpoint = cleanEndpoint, whatsappToken = token.trim())
+        val updated = settings.copy(whatsappEnabled = enabled, whatsappRepliesEnabled = repliesEnabled,
+            whatsappEndpoint = cleanEndpoint, whatsappToken = token.trim())
         settingsStore.save(updated)
         _settings.value = updated
         AppLog.i("WhatsApp notification bridge ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun setWhatsAppEnabled(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {
+        val updated = settings.copy(whatsappEnabled = on)
+        settingsStore.save(updated); _settings.value = updated
+        AppLog.i("WhatsApp notification bridge ${if (on) "enabled" else "disabled"} via Telegram")
+        callback(if (on) "تم تشغيل جسر WhatsApp." else "تم إيقاف جسر WhatsApp.")
+    }
+
+    fun setWhatsAppRepliesEnabled(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {
+        val updated = settings.copy(whatsappRepliesEnabled = on)
+        settingsStore.save(updated); _settings.value = updated
+        AppLog.i("WhatsApp clinic replies ${if (on) "enabled" else "disabled"} via Telegram")
+        callback(if (on) "تم تشغيل إشعارات ردود خادم WhatsApp." else "تم إيقاف إشعارات ردود خادم WhatsApp.")
     }
 
     fun setAiAutoAnswer(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {

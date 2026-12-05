@@ -336,6 +336,9 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
         Toggle(t("تفعيل الجسر", "Enable bridge"), cur.whatsappEnabled, {
             rt.updateWhatsAppSettings(it, endpoint, token)
         })
+        Toggle(t("إظهار ردود الخادم كإشعارات", "Show server replies as notifications"), cur.whatsappRepliesEnabled, {
+            rt.updateWhatsAppSettings(cur.whatsappEnabled, endpoint, token, it)
+        })
         Text(
             statusText,
             style = MaterialTheme.typography.titleSmall,

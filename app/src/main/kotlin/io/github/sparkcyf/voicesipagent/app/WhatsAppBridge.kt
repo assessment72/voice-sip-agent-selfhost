@@ -123,6 +123,12 @@ object WhatsAppBridge {
 
     fun readStatus(context: Context) = WhatsAppBridgeStore(context).status()
 
+    fun requestRebind(context: Context) {
+        NotificationListenerService.requestRebind(
+            ComponentName(context, WhatsAppNotificationListenerService::class.java),
+        )
+    }
+
     /** GET is used for diagnostics so the test never creates a clinic message. */
     fun testConnection(context: Context, endpoint: String, token: String): String {
         val url = endpoint.trim()
@@ -149,6 +155,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
     private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private lateinit var connectivity: ConnectivityManager
     private val draining = AtomicBoolean(false)
+    private var lastErrorAlertAt = 0L
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { drainQueue() }
     }
@@ -210,10 +217,13 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                             val reply = send(settings, message)
                             store.remove(id)
                             store.saveSuccess()
-                            if (reply.isNotBlank()) showReply(message.optString("senderName"), reply)
+                            if (reply.isNotBlank() && settings.whatsappRepliesEnabled) {
+                                showReply(message.optString("senderName"), reply)
+                            }
                         } catch (e: Exception) {
                             store.saveFailure(e.javaClass.simpleName)
                             AppLog.w("WhatsApp bridge delivery deferred: ${e.javaClass.simpleName}")
+                            notifyAdminError(e)
                             failed = true
                             break
                         }
@@ -224,6 +234,21 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                 draining.set(false)
             }
         }
+    }
+
+    private fun notifyAdminError(error: Exception) {
+        val now = System.currentTimeMillis()
+        synchronized(this) {
+            if (now - lastErrorAlertAt < ERROR_ALERT_COOLDOWN_MS) return
+            lastErrorAlertAt = now
+        }
+        val pending = runCatching { store.pendingCount() }.getOrDefault(-1)
+        GatewayRuntime.get(this).onAdminAlert?.invoke(
+            "⚠️ خطأ جسر WhatsApp\n" +
+                "النوع: ${error.javaClass.simpleName}\n" +
+                "الرسائل المعلقة: $pending\n" +
+                "سيُعاد الإرسال عند عودة الاتصال."
+        )
     }
 
     private fun send(settings: GatewaySettings, message: JSONObject): String {
@@ -268,6 +293,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val REPLY_CHANNEL = "whatsapp_replies"
+        private const val ERROR_ALERT_COOLDOWN_MS = 5 * 60_000L
         private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 }
