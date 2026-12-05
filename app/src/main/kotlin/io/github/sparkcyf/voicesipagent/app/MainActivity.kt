@@ -72,6 +72,10 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import io.github.sparkcyf.voicesipagent.gateway.BusyPolicy
 import io.github.sparkcyf.voicesipagent.privileged.HealthKeys
 import io.github.sparkcyf.voicesipagent.privileged.AudioMethod
@@ -304,6 +308,25 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
     var endpoint by remember(cur) { mutableStateOf(cur.whatsappEndpoint) }
     var token by remember(cur) { mutableStateOf(cur.whatsappToken) }
     var result by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    var statusTick by remember { mutableStateOf(0L) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        while (true) {
+            statusTick = System.currentTimeMillis()
+            delay(2_000)
+        }
+    }
+    @Suppress("UNUSED_VARIABLE")
+    val refreshMarker = statusTick
+    val bridgeStatus = WhatsAppBridge.readStatus(context)
+    val notificationAccess = WhatsAppBridge.notificationAccessEnabled(context)
+    val statusText = when {
+        !cur.whatsappEnabled -> t("الجسر متوقف", "Bridge disabled")
+        !notificationAccess -> t("الجسر مفعّل، لكن صلاحية الإشعارات غير مفعّلة", "Bridge enabled, notification access is disabled")
+        bridgeStatus.connected -> t("الخادم متصل", "Server connected")
+        else -> t("الخادم غير متصل أو لم تتم عملية إرسال ناجحة بعد", "Server offline or no successful delivery yet")
+    }
     Section(t("جسر إشعارات WhatsApp", "WhatsApp notification bridge")) {
         Text(
             t("يقرأ إشعارات WhatsApp الرسمية فقط، ثم يرسل اسم المرسل والرسالة والمجموعة إلى خادم العيادة. لا يغيّر SIP أو Gemini أو المكالمات. يعمل بعد منح صلاحية الوصول إلى الإشعارات.",
@@ -314,11 +337,24 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
             rt.updateWhatsAppSettings(it, endpoint, token)
         })
         Text(
-            if (WhatsAppBridge.notificationAccessEnabled(context))
+            statusText,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (cur.whatsappEnabled && notificationAccess && bridgeStatus.connected)
+                Color(0xFF188038) else MaterialTheme.colorScheme.error,
+        )
+        Text(
+            if (notificationAccess)
                 t("صلاحية قراءة الإشعارات مفعّلة", "Notification access is enabled")
             else t("صلاحية قراءة الإشعارات غير مفعّلة", "Notification access is not enabled"),
             style = MaterialTheme.typography.bodySmall,
         )
+        Text(t("الرسائل المعلقة: ${WhatsAppBridge.pendingCount(context)}", "Pending messages: ${WhatsAppBridge.pendingCount(context)}"), style = MaterialTheme.typography.bodySmall)
+        if (bridgeStatus.lastSuccessAt > 0L) {
+            Text(t("آخر إرسال ناجح: ${formatWhatsAppTime(bridgeStatus.lastSuccessAt)}", "Last successful delivery: ${formatWhatsAppTime(bridgeStatus.lastSuccessAt)}"), style = MaterialTheme.typography.bodySmall)
+        }
+        if (bridgeStatus.lastError.isNotBlank()) {
+            Text(t("آخر خطأ: ${bridgeStatus.lastError}", "Last error: ${bridgeStatus.lastError}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
         OutlinedButton(onClick = { WhatsAppBridge.openNotificationAccessSettings(context) }) {
             Text(t("فتح صلاحية إشعارات Android", "Open Android notification access"))
         }
@@ -336,13 +372,26 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
             Button(onClick = { rt.updateWhatsAppSettings(cur.whatsappEnabled, endpoint, token); result = t("تم حفظ إعدادات WhatsApp", "WhatsApp settings saved") }) {
                 Text(t("حفظ", "Save"))
             }
-            OutlinedButton(onClick = { result = t("رسائل معلقة: ${WhatsAppBridge.pendingCount(context)}", "Pending messages: ${WhatsAppBridge.pendingCount(context)}") }) {
-                Text(t("حالة الطابور", "Queue status"))
+            OutlinedButton(enabled = !testing, onClick = {
+                testing = true
+                result = t("جارٍ اختبار الاتصال…", "Testing connection…")
+                scope.launch {
+                    result = withContext(Dispatchers.IO) {
+                        runCatching { "${t("تم الوصول إلى الخادم", "Server reachable")}: ${WhatsAppBridge.testConnection(context, endpoint, token)}" }
+                            .getOrElse { t("فشل الاتصال: تحقق من الإنترنت وعنوان HTTPS ومفتاح الاتصال", "Connection failed: check internet, HTTPS endpoint and token") }
+                    }
+                    testing = false
+                }
+            }) {
+                Text(if (testing) t("جارٍ الاختبار…", "Testing…") else t("اختبار الاتصال", "Test connection"))
             }
         }
         if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
     }
 }
+
+private fun formatWhatsAppTime(epochMillis: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(epochMillis))
 
 /**
  * Optional, voluntary donation link (DonationAlerts). The app stays free (GPL-2.0-or-later);

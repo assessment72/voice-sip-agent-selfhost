@@ -33,6 +33,9 @@ const val DEFAULT_WHAUTO_ENDPOINT = "https://orthopedic-clinic-dr-anwar-r3bijdsl
 private const val PREFS = "whatsapp_bridge"
 private const val QUEUE_KEY = "queue"
 private const val SEEN_KEY = "seen"
+private const val LAST_SUCCESS_KEY = "last_success_at"
+private const val LAST_ERROR_KEY = "last_error"
+private const val CONNECTED_KEY = "connected"
 private const val MAX_QUEUE = 100
 private const val MAX_SEEN = 300
 
@@ -75,11 +78,38 @@ class WhatsAppBridgeStore(context: Context) {
 
     fun pendingCount() = snapshot().size
 
+    fun saveSuccess(at: Long = System.currentTimeMillis()) = synchronized(lock) {
+        prefs.edit().putBoolean(CONNECTED_KEY, true).putLong(LAST_SUCCESS_KEY, at)
+            .putString(LAST_ERROR_KEY, "").apply()
+    }
+
+    fun saveFailure(error: String) = synchronized(lock) {
+        prefs.edit().putBoolean(CONNECTED_KEY, false)
+            .putString(LAST_ERROR_KEY, error.take(160)).apply()
+    }
+
+    fun status(): WhatsAppBridgeStatus = synchronized(lock) {
+        WhatsAppBridgeStatus(
+            connected = prefs.getBoolean(CONNECTED_KEY, false),
+            lastSuccessAt = prefs.getLong(LAST_SUCCESS_KEY, 0L),
+            lastError = prefs.getString(LAST_ERROR_KEY, "").orEmpty(),
+        )
+    }
+
     private fun readArray(key: String) = runCatching { JSONArray(prefs.getString(key, "[]")) }.getOrDefault(JSONArray())
     private fun write(key: String, value: JSONArray) { prefs.edit().putString(key, value.toString()).apply() }
 }
 
+data class WhatsAppBridgeStatus(
+    val connected: Boolean,
+    val lastSuccessAt: Long,
+    val lastError: String,
+)
+
 object WhatsAppBridge {
+    private val diagnosticHttp = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+
     fun notificationAccessEnabled(context: Context): Boolean = runCatching {
         val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
         enabled.split(':').mapNotNull { ComponentName.unflattenFromString(it) }.any { it.packageName == context.packageName }
@@ -90,6 +120,27 @@ object WhatsAppBridge {
     }
 
     fun pendingCount(context: Context) = WhatsAppBridgeStore(context).pendingCount()
+
+    fun readStatus(context: Context) = WhatsAppBridgeStore(context).status()
+
+    /** GET is used for diagnostics so the test never creates a clinic message. */
+    fun testConnection(context: Context, endpoint: String, token: String): String {
+        val url = endpoint.trim()
+        require(url.startsWith("https://", ignoreCase = true)) { "HTTPS required" }
+        val request = Request.Builder().url(url).get().header("Accept", "application/json").apply {
+            if (token.isNotBlank()) header("X-Voicx-WhatsApp-Token", token)
+        }.build()
+        try {
+            diagnosticHttp.newCall(request).execute().use { response ->
+                if (response.code >= 500) error("HTTP ${response.code}")
+                WhatsAppBridgeStore(context).saveSuccess()
+                return "HTTP ${response.code}"
+            }
+        } catch (e: Exception) {
+            WhatsAppBridgeStore(context).saveFailure(e.javaClass.simpleName)
+            throw e
+        }
+    }
 }
 
 class WhatsAppNotificationListenerService : NotificationListenerService() {
@@ -158,8 +209,10 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                         try {
                             val reply = send(settings, message)
                             store.remove(id)
+                            store.saveSuccess()
                             if (reply.isNotBlank()) showReply(message.optString("senderName"), reply)
                         } catch (e: Exception) {
+                            store.saveFailure(e.javaClass.simpleName)
                             AppLog.w("WhatsApp bridge delivery deferred: ${e.javaClass.simpleName}")
                             failed = true
                             break
