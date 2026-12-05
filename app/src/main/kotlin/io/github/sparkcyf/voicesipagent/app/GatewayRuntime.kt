@@ -18,6 +18,8 @@ import android.net.Uri
 import io.github.sparkcyf.voicesipagent.gateway.BridgeSession
 import io.github.sparkcyf.voicesipagent.gateway.CallBridge
 import io.github.sparkcyf.voicesipagent.gateway.EchoEndpoint
+import io.github.sparkcyf.voicesipagent.gateway.VoicemailEndpoint
+import io.github.sparkcyf.voicesipagent.gateway.VoicemailMessage
 import io.github.sparkcyf.voicesipagent.gateway.GatewayConfig
 import io.github.sparkcyf.voicesipagent.privileged.HealthKeys
 import io.github.sparkcyf.voicesipagent.privileged.AudioMethod
@@ -279,6 +281,8 @@ class GatewayRuntime private constructor(context: Context) {
     private var restartPending = false
     private var loopbackPending: Boolean? = null
     private var aiAutoAnswerPending: Boolean? = null
+    private var voicemailPending: Boolean? = null
+    private var voicemail: VoicemailEndpoint? = null
     private var setupPending = false
     private var foregroundRequested: Boolean? = null
     private var serviceToken: Any? = null
@@ -604,11 +608,11 @@ class GatewayRuntime private constructor(context: Context) {
             !access -> requirements.problem!!
             h.shizuku != ShizukuConnector.State.CONNECTED -> "Shizuku not connected"
             !audio -> "Selected call audio unavailable: ${h.privilegedDetail}"
-            !h.loopbackTest && !settings.aiAutoAnswer && !h.sip.ready -> "SIP unavailable: ${h.sip.detail}"
+            !h.loopbackTest && !settings.aiAutoAnswer && !settings.voicemailEnabled && !h.sip.ready -> "SIP unavailable: ${h.sip.detail}"
             else -> "Gateway ready"
         }
         val ready = !h.dialerChangeRunning && gatewayEnabled && access && audio && h.shizuku == ShizukuConnector.State.CONNECTED &&
-            (h.loopbackTest || settings.aiAutoAnswer || h.sip.ready)
+            (h.loopbackTest || settings.aiAutoAnswer || settings.voicemailEnabled || h.sip.ready)
         _health.update { it.copy(callAccessReady = access, audioReady = audio, cellularReady = ready, readinessDetail = detail) }
         cellular.setReadiness(ready, detail)
         syncForegroundService()
@@ -820,8 +824,13 @@ class GatewayRuntime private constructor(context: Context) {
         bridge = null
         val previousEcho = echo
         echo = null
+        val previousVoicemail = voicemail
+        voicemail = null
         _health.update { it.copy(session = null) }
-        try { previous?.stop() } finally { previousEcho?.close() }
+        try { previous?.stop() } finally {
+            previousEcho?.close()
+            previousVoicemail?.close()
+        }
     }
 
     private fun rebuildBridge() {
@@ -836,6 +845,7 @@ class GatewayRuntime private constructor(context: Context) {
         val loopback = _health.value.loopbackTest
         val sideB: CallEndpoint? = when {
             loopback -> EchoEndpoint(format = audioFormat()).also { echo = it }
+            settings.voicemailEnabled -> newVoicemail().also { voicemail = it }
             settings.aiAutoAnswer -> gemini
             else -> sip
         }
@@ -847,7 +857,7 @@ class GatewayRuntime private constructor(context: Context) {
         // In server mode the SIP side dials whichever phone is registered, so the target only has
         // to be non-empty; "phone" is a readable placeholder when no DID/username is configured.
         val inboundTarget = s.inboundTarget.ifBlank {
-            s.username.ifBlank { if (s.aiAutoAnswer) "gemini" else if (s.serverMode) "phone" else "" }
+            s.username.ifBlank { if (s.voicemailEnabled) "voicemail" else if (s.aiAutoAnswer) "gemini" else if (s.serverMode) "phone" else "" }
         }
         val b = CallBridge(
             sideA = cellular,
@@ -896,6 +906,91 @@ class GatewayRuntime private constructor(context: Context) {
         bridge = b
         b.start()
         AppLog.i("bridge ready: cellular <-> ${sideB.name}")
+    }
+
+    private fun newVoicemail() = VoicemailEndpoint(
+        greeting = { VoicemailStore.greeting(app, audioFormat().sampleRate) },
+        // Runs on the call thread; file and network work moves to the worker.
+        onMessage = { message -> worker.execute { storeVoicemail(message) } },
+        answerDelayMs = settings.voicemailAnswerDelaySeconds * 1000L,
+        format = audioFormat(),
+    )
+
+    private fun storeVoicemail(message: VoicemailMessage) {
+        runCatching { VoicemailStore.save(app, message) }
+            .onSuccess { file ->
+                val caller = message.number.orEmpty().ifBlank { "رقم غير معروف" }
+                val seconds = message.message.size / message.sampleRate
+                AppLog.i(if (file == null) "voicemail: caller left no message" else "voicemail: message saved ($seconds s)")
+                if (file != null) onAdminAlert?.invoke("📼 رسالة صوتية جديدة من $caller ($seconds ثانية). استمع إليها من قسم البريد الصوتي في التطبيق.")
+            }
+            .onFailure { AppLog.w("could not save voicemail message", it) }
+    }
+
+    fun setVoicemail(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {
+        if (on) aiAutoAnswerPending = null
+        if (hasActiveWork()) {
+            voicemailPending = on
+            _health.update { it.copy(settingsPending = true) }
+            callback("سيُطبق ${if (on) "تشغيل" else "إيقاف"} البريد الصوتي بعد انتهاء المكالمة الحالية.")
+            return@execute
+        }
+        voicemailPending = null
+        applyVoicemail(on)
+        callback(if (on) "تم تشغيل البريد الصوتي." else "تم إيقاف البريد الصوتي.")
+    }
+
+    private fun applyVoicemail(on: Boolean) {
+        val updated = settings.copy(voicemailEnabled = on, aiAutoAnswer = settings.aiAutoAnswer && !on)
+        settingsStore.save(updated); _settings.value = updated
+        AppLog.i("voicemail ${if (on) "ON" else "OFF"}")
+        if (on && !VoicemailStore.greetingFile(app).isFile) generateGreeting(updated.voicemailGreeting) { AppLog.i("voicemail greeting: $it") }
+        rebuildBridge()
+        updateReadiness()
+    }
+
+    fun saveVoicemailSettings(greeting: String, delaySeconds: Int, callback: (String) -> Unit = {}) = worker.execute {
+        val updated = settings.copy(
+            voicemailGreeting = greeting.trim().ifBlank { DEFAULT_VOICEMAIL_GREETING }.take(600),
+            voicemailAnswerDelaySeconds = delaySeconds.coerceIn(1, 30),
+        )
+        val delayChanged = updated.voicemailAnswerDelaySeconds != settings.voicemailAnswerDelaySeconds
+        settingsStore.save(updated); _settings.value = updated
+        // The delay is read when the bridge is built; never rebuild under a live call.
+        if (delayChanged && updated.voicemailEnabled) {
+            if (hasActiveWork()) voicemailPending = voicemailPending ?: true else rebuildBridge()
+        }
+        generateGreeting(updated.voicemailGreeting, callback)
+    }
+
+    private fun generateGreeting(text: String, done: (String) -> Unit) {
+        runCatching { VoicemailGreeting.generate(app, text, done) }
+            .onFailure { AppLog.w("could not generate voicemail greeting", it); done("فشل توليد رسالة الترحيب.") }
+    }
+
+    fun updateWhatsAppRules(
+        groups: Boolean, handoff: Boolean, hours: Boolean, open: String, close: String,
+        closedDays: Set<Int>, outsideText: String, excluded: String, callback: (String) -> Unit = {},
+    ) = worker.execute {
+        if (hours && (WhatsAppRules.parseTime(open) == null || WhatsAppRules.parseTime(close) == null)) {
+            callback("اكتب الوقت بالصيغة 09:00 (نظام 24 ساعة).")
+            return@execute
+        }
+        val updated = settings.copy(
+            whatsappReplyInGroups = groups, whatsappHandoffEnabled = handoff, whatsappHoursEnabled = hours,
+            whatsappOpenTime = open.trim(), whatsappCloseTime = close.trim(), whatsappClosedDays = closedDays,
+            whatsappOutsideHoursText = outsideText.trim().ifBlank { DEFAULT_OUTSIDE_HOURS_TEXT },
+            whatsappExcluded = excluded.trim(),
+        )
+        settingsStore.save(updated); _settings.value = updated
+        AppLog.i("WhatsApp reply rules saved: groups=$groups, handoff=$handoff, hours=$hours")
+        callback("تم حفظ قواعد الرد.")
+    }
+
+    fun setWhatsAppApps(personal: Boolean, business: Boolean) = worker.execute {
+        val updated = settings.copy(whatsappAllowPersonal = personal, whatsappAllowBusiness = business)
+        settingsStore.save(updated); _settings.value = updated
+        AppLog.i("WhatsApp allowed apps: personal=$personal, business=$business")
     }
 
     private fun describe(s: BridgeSession): String? {
@@ -1153,7 +1248,8 @@ class GatewayRuntime private constructor(context: Context) {
         )
         settingsStore.save(updated)
         _settings.value = updated
-        AppLog.i("WhatsApp notification bridge ${if (enabled) "enabled" else "disabled"}")
+        AppLog.i("WhatsApp settings saved: bridge=$enabled, serverReplies=$repliesEnabled, localReplies=$localRepliesEnabled, key=${if (token.isBlank()) "missing" else "set"}")
+        WhatsAppBridge.retryPending()
     }
 
     fun setWhatsAppEnabled(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {
@@ -1167,7 +1263,7 @@ class GatewayRuntime private constructor(context: Context) {
         val updated = settings.copy(whatsappRepliesEnabled = on)
         settingsStore.save(updated); _settings.value = updated
         AppLog.i("WhatsApp clinic replies ${if (on) "enabled" else "disabled"} via Telegram")
-        callback(if (on) "تم تشغيل إشعارات ردود خادم WhatsApp." else "تم إيقاف إشعارات ردود خادم WhatsApp.")
+        callback(if (on) "تم تشغيل إرسال رد الخادم إلى العملاء." else "تم إيقاف إرسال رد الخادم إلى العملاء.")
     }
 
     fun setWhatsAppLocalRepliesEnabled(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {
@@ -1182,7 +1278,8 @@ class GatewayRuntime private constructor(context: Context) {
             callback("تعذر تشغيل الرد الآلي: احفظ مفتاح Gemini أو أكمل إعداد Gemini Opus relay.")
             return@execute
         }
-        if (settings.aiAutoAnswer == on && aiAutoAnswerPending == null) {
+        if (on) voicemailPending = null
+        if (settings.aiAutoAnswer == on && aiAutoAnswerPending == null && !(on && settings.voicemailEnabled)) {
             callback(if (on) "الرد الآلي بواسطة Gemini مفعّل بالفعل." else "الرد الآلي بواسطة Gemini متوقف بالفعل.")
             return@execute
         }
@@ -1197,7 +1294,7 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     private fun applyAiAutoAnswer(on: Boolean) {
-        settingsStore.save(settings.copy(aiAutoAnswer = on).also { _settings.value = it })
+        settingsStore.save(settings.copy(aiAutoAnswer = on, voicemailEnabled = settings.voicemailEnabled && !on).also { _settings.value = it })
         AppLog.i("Gemini auto-answer ${if (on) "ON" else "OFF"}")
         rebuildBridge()
         updateReadiness()
@@ -2079,10 +2176,13 @@ class GatewayRuntime private constructor(context: Context) {
         loopbackPending = null
         val aiAutoAnswer = aiAutoAnswerPending
         aiAutoAnswerPending = null
+        val voicemailChange = voicemailPending
+        voicemailPending = null
         _health.update { it.copy(settingsPending = false) }
         if (queued != null) applySettings(queued.copy(takeover = settings.takeover))
         if (loopback != null) setLoopbackTest(loopback)
         if (aiAutoAnswer != null) applyAiAutoAnswer(aiAutoAnswer)
+        if (voicemailChange != null) applyVoicemail(voicemailChange)
         if (restart) restartSip()
         configureCallAccess()
         updateReadiness()

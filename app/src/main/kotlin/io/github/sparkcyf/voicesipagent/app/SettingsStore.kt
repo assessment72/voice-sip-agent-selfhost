@@ -13,6 +13,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+
+const val DEFAULT_OUTSIDE_HOURS_TEXT = "شكراً لتواصلك. نحن خارج ساعات الدوام الآن وسنرد عليك عند العودة."
+
 data class GatewaySettings(
     /** Master switch; call cleanup and default-dialer restoration may finish later. */
     val takeover: Boolean = true,
@@ -78,6 +81,24 @@ data class GatewaySettings(
     val geminiAutoSpeechRate: Boolean = true,
     /** Answer incoming cellular calls with Gemini instead of routing them to SIP. */
     val aiAutoAnswer: Boolean = false,
+    /** Answer incoming cellular calls with the local voicemail; mutually exclusive with [aiAutoAnswer]. */
+    val voicemailEnabled: Boolean = false,
+    val voicemailGreeting: String = DEFAULT_VOICEMAIL_GREETING,
+    /** Ringing time before voicemail answers; below the bridge's 45 s answer timeout. */
+    val voicemailAnswerDelaySeconds: Int = 1,
+    /** WhatsApp apps the notification bridge may read and answer. */
+    val whatsappAllowPersonal: Boolean = true,
+    val whatsappAllowBusiness: Boolean = true,
+    val whatsappReplyInGroups: Boolean = false,
+    val whatsappHandoffEnabled: Boolean = true,
+    val whatsappHoursEnabled: Boolean = false,
+    val whatsappOpenTime: String = "09:00",
+    val whatsappCloseTime: String = "21:00",
+    /** java.util.Calendar day numbers (1 = Sunday). */
+    val whatsappClosedDays: Set<Int> = emptySet(),
+    val whatsappOutsideHoursText: String = DEFAULT_OUTSIDE_HOURS_TEXT,
+    /** Contact names or numbers that are neither forwarded nor answered. */
+    val whatsappExcluded: String = "",
     /** Firebase project credentials, encrypted with Android Keystore where applicable. */
     val firebaseProjectId: String = "",
     val firebaseApiKey: String = "",
@@ -178,6 +199,19 @@ class SettingsStore(context: Context) {
         geminiSpeechRate = prefs.getFloat("gemini_speech_rate", 1.0f).takeIf { it in 0.80f..1.25f } ?: 1.0f,
         geminiAutoSpeechRate = prefs.getBoolean("gemini_auto_speech_rate", true),
         aiAutoAnswer = prefs.getBoolean("ai_auto_answer", false),
+        voicemailEnabled = prefs.getBoolean("voicemail_enabled", false),
+        voicemailGreeting = prefs.getString("voicemail_greeting", null) ?: DEFAULT_VOICEMAIL_GREETING,
+        voicemailAnswerDelaySeconds = prefs.getInt("voicemail_answer_delay", 1).coerceIn(1, 30),
+        whatsappAllowPersonal = prefs.getBoolean("whatsapp_allow_personal", true),
+        whatsappAllowBusiness = prefs.getBoolean("whatsapp_allow_business", true),
+        whatsappReplyInGroups = prefs.getBoolean("whatsapp_reply_groups", false),
+        whatsappHandoffEnabled = prefs.getBoolean("whatsapp_handoff", true),
+        whatsappHoursEnabled = prefs.getBoolean("whatsapp_hours", false),
+        whatsappOpenTime = prefs.getString("whatsapp_open", null) ?: "09:00",
+        whatsappCloseTime = prefs.getString("whatsapp_close", null) ?: "21:00",
+        whatsappClosedDays = prefs.getString("whatsapp_closed_days", "").orEmpty().split(',').mapNotNull { it.toIntOrNull() }.toSet(),
+        whatsappOutsideHoursText = prefs.getString("whatsapp_outside_text", null) ?: DEFAULT_OUTSIDE_HOURS_TEXT,
+        whatsappExcluded = prefs.getString("whatsapp_excluded", "").orEmpty(),
         firebaseProjectId = prefs.getString("firebase_project_id", "")!!,
         firebaseApiKey = prefs.getString("firebase_api_key_sealed", null)?.let(::unseal).orEmpty(),
         firebaseApplicationId = prefs.getString("firebase_application_id", "")!!,
@@ -241,6 +275,19 @@ class SettingsStore(context: Context) {
             .putFloat("gemini_speech_rate", s.geminiSpeechRate.coerceIn(0.80f, 1.25f))
             .putBoolean("gemini_auto_speech_rate", s.geminiAutoSpeechRate)
             .putBoolean("ai_auto_answer", s.aiAutoAnswer)
+            .putBoolean("voicemail_enabled", s.voicemailEnabled)
+            .putString("voicemail_greeting", s.voicemailGreeting)
+            .putInt("voicemail_answer_delay", s.voicemailAnswerDelaySeconds)
+            .putBoolean("whatsapp_allow_personal", s.whatsappAllowPersonal)
+            .putBoolean("whatsapp_allow_business", s.whatsappAllowBusiness)
+            .putBoolean("whatsapp_reply_groups", s.whatsappReplyInGroups)
+            .putBoolean("whatsapp_handoff", s.whatsappHandoffEnabled)
+            .putBoolean("whatsapp_hours", s.whatsappHoursEnabled)
+            .putString("whatsapp_open", s.whatsappOpenTime)
+            .putString("whatsapp_close", s.whatsappCloseTime)
+            .putString("whatsapp_closed_days", s.whatsappClosedDays.joinToString(","))
+            .putString("whatsapp_outside_text", s.whatsappOutsideHoursText)
+            .putString("whatsapp_excluded", s.whatsappExcluded)
             .putString("firebase_project_id", s.firebaseProjectId.trim())
             .putString("firebase_api_key_sealed", seal(s.firebaseApiKey))
             .putString("firebase_application_id", s.firebaseApplicationId.trim())

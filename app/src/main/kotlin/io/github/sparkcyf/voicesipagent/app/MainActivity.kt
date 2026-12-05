@@ -220,6 +220,7 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
         }
         SettingsSection(rt)
         WhatsAppSettingsSection(rt)
+        VoicemailSettingsSection(rt)
         Section(t("سجل تشغيل التطبيق", "Application log")) {
             val context = LocalContext.current
             val logText = log.joinToString("\n")
@@ -337,14 +338,21 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
         Toggle(t("تفعيل الجسر", "Enable bridge"), cur.whatsappEnabled, {
             rt.updateWhatsAppSettings(it, endpoint, token)
         })
+        Text(t("التطبيقات المسموحة للرد", "Apps allowed to be answered"), style = MaterialTheme.typography.titleSmall)
+        Toggle(t("واتساب", "WhatsApp"), cur.whatsappAllowPersonal, { rt.setWhatsAppApps(it, cur.whatsappAllowBusiness) })
+        Toggle(t("واتساب للأعمال", "WhatsApp Business"), cur.whatsappAllowBusiness, { rt.setWhatsAppApps(cur.whatsappAllowPersonal, it) })
+        if (!cur.whatsappAllowPersonal && !cur.whatsappAllowBusiness) {
+            Text(t("لم تختر أي تطبيق: لن يتم الرد على أي رسالة.", "No app selected: no message will be answered."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
         Toggle(t("الرد المحلي التلقائي", "Local automatic replies"), cur.whatsappLocalRepliesEnabled, {
             rt.updateWhatsAppSettings(
                 cur.whatsappEnabled, endpoint, token, cur.whatsappRepliesEnabled, it, localReplyText,
             )
         })
         Text(
-            t("يرد من الهاتف مباشرة عبر زر Reply في إشعار WhatsApp، ولا يحتاج الخادم.",
-                "Replies locally through WhatsApp's notification Reply action; no server is required."),
+            t("نص ثابت يُرسل من الهاتف. إذا كان رد الخادم مفعّلاً يُستخدم هذا النص احتياطياً فقط عند فشل الخادم.",
+                "Fixed text sent from the phone. With server replies on, it is only the fallback when the server fails."),
             style = MaterialTheme.typography.bodySmall,
         )
         OutlinedTextField(
@@ -354,7 +362,7 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
             minLines = 2,
             modifier = Modifier.fillMaxWidth(),
         )
-        Toggle(t("إظهار ردود الخادم كإشعارات", "Show server replies as notifications"), cur.whatsappRepliesEnabled, {
+        Toggle(t("إرسال رد الخادم إلى العميل تلقائياً", "Send server replies to the customer"), cur.whatsappRepliesEnabled, {
             rt.updateWhatsAppSettings(cur.whatsappEnabled, endpoint, token, it)
         })
         Text(
@@ -382,7 +390,7 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
         Field(t("عنوان الخادم", "Server endpoint"), endpoint) { endpoint = it }
         OutlinedTextField(
             value = token, onValueChange = { token = it },
-            label = { Text(t("مفتاح الاتصال (اختياري)", "Connection token (optional)")) },
+            label = { Text(t("مفتاح الاتصال", "Connection token")) },
             visualTransformation = PasswordVisualTransformation(), singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -405,7 +413,7 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
                 scope.launch {
                     result = withContext(Dispatchers.IO) {
                         runCatching { "${t("تم الوصول إلى الخادم", "Server reachable")}: ${WhatsAppBridge.testConnection(context, endpoint, token)}" }
-                            .getOrElse { t("فشل الاتصال: تحقق من الإنترنت وعنوان HTTPS ومفتاح الاتصال", "Connection failed: check internet, HTTPS endpoint and token") }
+                            .getOrElse { "${t("فشل الاتصال", "Connection failed")}: ${it.message.orEmpty()}" }
                     }
                     testing = false
                 }
@@ -414,6 +422,7 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
             }
         }
         if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
+        WhatsAppRulesSection(rt)
     }
 }
 
