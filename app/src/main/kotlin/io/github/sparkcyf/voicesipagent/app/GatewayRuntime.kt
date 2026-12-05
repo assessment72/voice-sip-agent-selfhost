@@ -1129,15 +1129,28 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     /** WhatsApp notification bridge settings are isolated from gateway/SIP lifecycle. */
-    fun updateWhatsAppSettings(enabled: Boolean, endpoint: String, token: String, repliesEnabled: Boolean = settings.whatsappRepliesEnabled) = worker.execute {
+    fun updateWhatsAppSettings(
+        enabled: Boolean,
+        endpoint: String,
+        token: String,
+        repliesEnabled: Boolean = settings.whatsappRepliesEnabled,
+        localRepliesEnabled: Boolean = settings.whatsappLocalRepliesEnabled,
+        localReplyText: String = settings.whatsappLocalReplyText,
+    ) = worker.execute {
         val cleanEndpoint = endpoint.trim().trimEnd('/').ifBlank { DEFAULT_WHAUTO_ENDPOINT }
         val parsed = runCatching { java.net.URI(cleanEndpoint) }.getOrNull()
         require(parsed?.scheme.equals("https", ignoreCase = true) && !parsed?.host.isNullOrBlank() &&
             parsed?.userInfo == null && parsed?.query == null && parsed?.fragment == null) {
             "WhatsApp endpoint must be a valid HTTPS URL"
         }
-        val updated = settings.copy(whatsappEnabled = enabled, whatsappRepliesEnabled = repliesEnabled,
-            whatsappEndpoint = cleanEndpoint, whatsappToken = token.trim())
+        val updated = settings.copy(
+            whatsappEnabled = enabled,
+            whatsappLocalRepliesEnabled = localRepliesEnabled,
+            whatsappLocalReplyText = localReplyText.trim().ifBlank { settings.whatsappLocalReplyText },
+            whatsappRepliesEnabled = repliesEnabled,
+            whatsappEndpoint = cleanEndpoint,
+            whatsappToken = token.trim(),
+        )
         settingsStore.save(updated)
         _settings.value = updated
         AppLog.i("WhatsApp notification bridge ${if (enabled) "enabled" else "disabled"}")
@@ -1155,6 +1168,13 @@ class GatewayRuntime private constructor(context: Context) {
         settingsStore.save(updated); _settings.value = updated
         AppLog.i("WhatsApp clinic replies ${if (on) "enabled" else "disabled"} via Telegram")
         callback(if (on) "تم تشغيل إشعارات ردود خادم WhatsApp." else "تم إيقاف إشعارات ردود خادم WhatsApp.")
+    }
+
+    fun setWhatsAppLocalRepliesEnabled(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {
+        val updated = settings.copy(whatsappLocalRepliesEnabled = on)
+        settingsStore.save(updated); _settings.value = updated
+        AppLog.i("WhatsApp local replies ${if (on) "enabled" else "disabled"} via Telegram")
+        callback(if (on) "تم تشغيل الرد المحلي التلقائي لـ WhatsApp." else "تم إيقاف الرد المحلي التلقائي لـ WhatsApp.")
     }
 
     fun setAiAutoAnswer(on: Boolean, callback: (String) -> Unit = {}) = worker.execute {

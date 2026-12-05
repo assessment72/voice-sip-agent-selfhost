@@ -106,6 +106,10 @@ data class GatewaySettings(
     val uiLanguage: String = "ru",
     /** WhatsApp notification bridge switch; independent from SIP/call takeover. */
     val whatsappEnabled: Boolean = false,
+    /** Local WhatsApp auto-reply through the notification RemoteInput; independent from the server. */
+    val whatsappLocalRepliesEnabled: Boolean = false,
+    /** Default text sent by the local auto-reply when a WhatsApp notification exposes Reply. */
+    val whatsappLocalReplyText: String = "أهلاً بك، وصلت رسالتك وسنرد عليك قريباً.",
     /** Whether replies returned by the clinic endpoint are shown as phone notifications. */
     val whatsappRepliesEnabled: Boolean = true,
     val whatsappEndpoint: String = DEFAULT_WHAUTO_ENDPOINT,
@@ -192,6 +196,11 @@ class SettingsStore(context: Context) {
         // anything else → "en". Once the user picks a language it is saved and always wins.
         uiLanguage = prefs.getString("ui_lang", null) ?: systemDefaultUiLang(),
         whatsappEnabled = prefs.getBoolean("whatsapp_enabled", false),
+        whatsappLocalRepliesEnabled = prefs.getBoolean("whatsapp_local_replies_enabled", false),
+        whatsappLocalReplyText = prefs.getString(
+            "whatsapp_local_reply_text",
+            "أهلاً بك، وصلت رسالتك وسنرد عليك قريباً.",
+        ) ?: "أهلاً بك، وصلت رسالتك وسنرد عليك قريباً.",
         whatsappRepliesEnabled = prefs.getBoolean("whatsapp_replies_enabled", true),
         whatsappEndpoint = prefs.getString("whatsapp_endpoint", DEFAULT_WHAUTO_ENDPOINT) ?: DEFAULT_WHAUTO_ENDPOINT,
         whatsappToken = prefs.getString("whatsapp_token_sealed", null)?.let(::unseal).orEmpty(),
@@ -248,6 +257,8 @@ class SettingsStore(context: Context) {
             .putString("whatsapp_template_language", s.whatsappTemplateLanguage.trim())
             .putString("ui_lang", s.uiLanguage)
             .putBoolean("whatsapp_enabled", s.whatsappEnabled)
+            .putBoolean("whatsapp_local_replies_enabled", s.whatsappLocalRepliesEnabled)
+            .putString("whatsapp_local_reply_text", s.whatsappLocalReplyText.trim())
             .putBoolean("whatsapp_replies_enabled", s.whatsappRepliesEnabled)
             .putString("whatsapp_endpoint", s.whatsappEndpoint.trim().ifBlank { DEFAULT_WHAUTO_ENDPOINT })
             .putString("whatsapp_token_sealed", seal(s.whatsappToken))

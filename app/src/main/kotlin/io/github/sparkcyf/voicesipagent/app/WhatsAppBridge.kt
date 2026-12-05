@@ -3,6 +3,7 @@ package io.github.sparkcyf.voicesipagent.app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Bundle
 import android.provider.Settings
+import android.app.RemoteInput
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
@@ -38,12 +40,14 @@ const val DEFAULT_WHAUTO_ENDPOINT = "https://orthopedic-clinic-dr-anwar-r3bijdsl
 private const val PREFS = "whatsapp_bridge"
 private const val QUEUE_KEY = "queue"
 private const val SEEN_KEY = "seen"
+private const val LOCAL_REPLIES_KEY = "local_replies"
 private const val LAST_SUCCESS_KEY = "last_success_at"
 private const val LAST_ERROR_KEY = "last_error"
 private const val CONNECTED_KEY = "connected"
 private const val MAX_QUEUE = 100
 private const val MAX_SEEN = 300
 private const val RETRY_DELAY_MS = 30_000L
+private const val LOCAL_REPLY_COOLDOWN_MS = 5 * 60_000L
 
 private class WhatsAppDeliveryException(
     val retryable: Boolean,
@@ -119,6 +123,20 @@ class WhatsAppBridgeStore(context: Context) {
         seen.put(id)
         while (seen.length() > MAX_SEEN) seen.remove(0)
         write(SEEN_KEY, seen)
+    }
+
+    /** Claims a notification for local reply, preventing WhatsApp updates from causing loops. */
+    fun claimLocalReply(id: String, now: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        val replies = readArray(LOCAL_REPLIES_KEY)
+        val recent = (0 until replies.length()).any {
+            val item = replies.optJSONObject(it)
+            item?.optString("id") == id && now - item.optLong("at") < LOCAL_REPLY_COOLDOWN_MS
+        }
+        if (recent) return false
+        replies.put(JSONObject().put("id", id).put("at", now))
+        while (replies.length() > MAX_SEEN) replies.remove(0)
+        write(LOCAL_REPLIES_KEY, replies)
+        true
     }
 
     fun pendingCount() = snapshot().size
@@ -221,12 +239,45 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName != WHATSAPP_PACKAGE) return
         val settings = SettingsStore(this).load()
-        if (!settings.whatsappEnabled) return
+        if (!settings.whatsappEnabled && !settings.whatsappLocalRepliesEnabled) return
         val data = extract(sbn) ?: return
-        if (store.hasSeen(data.optString("id"))) return
-        store.markSeen(data.optString("id"))
-        store.enqueue(data)
-        drainQueue()
+        val id = data.optString("id")
+        if (settings.whatsappLocalRepliesEnabled) {
+            val action = findReplyAction(sbn.notification)
+            val reply = settings.whatsappLocalReplyText.trim()
+            if (action != null && reply.isNotBlank() && store.claimLocalReply(id)) {
+                sendLocalReply(action, reply)
+            }
+        }
+        if (settings.whatsappEnabled) {
+            if (store.hasSeen(id)) return
+            store.markSeen(id)
+            store.enqueue(data)
+            drainQueue()
+        }
+    }
+
+    private fun findReplyAction(notification: Notification): Notification.Action? =
+        notification.actions?.firstOrNull { action ->
+            action.remoteInputs?.any { !it.isDataOnly } == true
+        }
+
+    private fun sendLocalReply(action: Notification.Action, reply: String) {
+        val inputs = action.remoteInputs ?: return
+        val intent = Intent()
+        val results = Bundle().apply {
+            inputs.filterNot { it.isDataOnly }.forEach { putCharSequence(it.resultKey, reply) }
+        }
+        if (results.isEmpty) return
+        RemoteInput.addResultsToIntent(inputs, intent, results)
+        try {
+            action.actionIntent.send(this, 0, intent)
+            AppLog.i("WhatsApp local reply sent")
+        } catch (_: PendingIntent.CanceledException) {
+            AppLog.w("WhatsApp local reply deferred: reply action canceled")
+        } catch (error: Exception) {
+            AppLog.w("WhatsApp local reply failed: ${error.javaClass.simpleName}")
+        }
     }
 
     private fun extract(sbn: StatusBarNotification): JSONObject? {

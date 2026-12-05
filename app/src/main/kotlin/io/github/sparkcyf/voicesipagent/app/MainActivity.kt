@@ -307,6 +307,7 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
     val context = LocalContext.current
     var endpoint by remember(cur) { mutableStateOf(cur.whatsappEndpoint) }
     var token by remember(cur) { mutableStateOf(cur.whatsappToken) }
+    var localReplyText by remember(cur) { mutableStateOf(cur.whatsappLocalReplyText) }
     var result by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     var statusTick by remember { mutableStateOf(0L) }
@@ -336,6 +337,23 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
         Toggle(t("تفعيل الجسر", "Enable bridge"), cur.whatsappEnabled, {
             rt.updateWhatsAppSettings(it, endpoint, token)
         })
+        Toggle(t("الرد المحلي التلقائي", "Local automatic replies"), cur.whatsappLocalRepliesEnabled, {
+            rt.updateWhatsAppSettings(
+                cur.whatsappEnabled, endpoint, token, cur.whatsappRepliesEnabled, it, localReplyText,
+            )
+        })
+        Text(
+            t("يرد من الهاتف مباشرة عبر زر Reply في إشعار WhatsApp، ولا يحتاج الخادم.",
+                "Replies locally through WhatsApp's notification Reply action; no server is required."),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedTextField(
+            value = localReplyText,
+            onValueChange = { localReplyText = it },
+            label = { Text(t("نص الرد المحلي", "Local reply text")) },
+            minLines = 2,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Toggle(t("إظهار ردود الخادم كإشعارات", "Show server replies as notifications"), cur.whatsappRepliesEnabled, {
             rt.updateWhatsAppSettings(cur.whatsappEnabled, endpoint, token, it)
         })
@@ -372,7 +390,13 @@ private fun WhatsAppSettingsSection(rt: GatewayRuntime) {
             "The token is encrypted with Android Keystore. Failed deliveries are queued locally until connectivity returns, with duplicate protection."),
             style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { rt.updateWhatsAppSettings(cur.whatsappEnabled, endpoint, token); result = t("تم حفظ إعدادات WhatsApp", "WhatsApp settings saved") }) {
+            Button(onClick = {
+                rt.updateWhatsAppSettings(
+                    cur.whatsappEnabled, endpoint, token, cur.whatsappRepliesEnabled,
+                    cur.whatsappLocalRepliesEnabled, localReplyText,
+                )
+                result = t("تم حفظ إعدادات WhatsApp", "WhatsApp settings saved")
+            }) {
                 Text(t("حفظ", "Save"))
             }
             OutlinedButton(enabled = !testing, onClick = {
