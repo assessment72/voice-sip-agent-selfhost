@@ -26,6 +26,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val WHATSAPP_PACKAGE = "com.whatsapp"
 const val DEFAULT_WHAUTO_ENDPOINT = "https://orthopedic-clinic-dr-anwar-r3bijdsly-assessment72s-projects.vercel.app/api/whatsapp/whauto"
@@ -59,7 +60,10 @@ class WhatsAppBridgeStore(context: Context) {
         write(QUEUE_KEY, next)
     }
 
-    fun hasSeen(id: String) = synchronized(lock) { (0 until readArray(SEEN_KEY).length()).any { readArray(SEEN_KEY).optString(it) == id } }
+    fun hasSeen(id: String) = synchronized(lock) {
+        val seen = readArray(SEEN_KEY)
+        (0 until seen.length()).any { seen.optString(it) == id }
+    }
 
     fun markSeen(id: String) = synchronized(lock) {
         val seen = readArray(SEEN_KEY)
@@ -93,6 +97,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
     private lateinit var store: WhatsAppBridgeStore
     private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private lateinit var connectivity: ConnectivityManager
+    private val draining = AtomicBoolean(false)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { drainQueue() }
     }
@@ -137,19 +142,33 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
     }
 
     private fun drainQueue() {
+        if (!draining.compareAndSet(false, true)) return
         scope.launch {
-            val settings = SettingsStore(this@WhatsAppNotificationListenerService).load()
-            if (!settings.whatsappEnabled) return@launch
-            for (message in store.snapshot()) {
-                val id = message.optString("id")
-                try {
-                    val reply = send(settings, message)
-                    store.remove(id)
-                    if (reply.isNotBlank()) showReply(message.optString("senderName"), reply)
-                } catch (e: Exception) {
-                    AppLog.w("WhatsApp bridge delivery deferred: ${e.javaClass.simpleName}")
-                    break
+            try {
+                val settings = SettingsStore(this@WhatsAppNotificationListenerService).load()
+                if (!settings.whatsappEnabled) return@launch
+                // Re-read after each successful batch so messages arriving during a drain are not
+                // left behind, while a network failure still stops retries until the next signal.
+                while (true) {
+                    val messages = store.snapshot()
+                    if (messages.isEmpty()) break
+                    var failed = false
+                    for (message in messages) {
+                        val id = message.optString("id")
+                        try {
+                            val reply = send(settings, message)
+                            store.remove(id)
+                            if (reply.isNotBlank()) showReply(message.optString("senderName"), reply)
+                        } catch (e: Exception) {
+                            AppLog.w("WhatsApp bridge delivery deferred: ${e.javaClass.simpleName}")
+                            failed = true
+                            break
+                        }
+                    }
+                    if (failed) break
                 }
+            } finally {
+                draining.set(false)
             }
         }
     }
