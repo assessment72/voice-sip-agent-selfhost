@@ -106,8 +106,6 @@ internal class TelegramBotClient(
         if (remaining.isNotEmpty()) chunks += remaining
         return chunks
     }
-        return request("POST", "/sendMessage", body).optJSONObject("result")?.optLong("message_id")?.takeIf { it > 0L }
-    }
 
     fun editMessageText(chatId: Long, messageId: Long, text: String, buttons: List<List<AdminButton>> = emptyList()) {
         require(text.length <= 3_900)
