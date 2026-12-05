@@ -1015,7 +1015,7 @@ private fun <T> Choice(
 }
 
 @Composable
- private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit, info: String? = null, detail: () -> String = { "" }) {
+private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit, info: String? = null, detail: () -> String = { "" }) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             LabelWithInfo(label, info)
