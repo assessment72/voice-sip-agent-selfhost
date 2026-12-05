@@ -47,8 +47,42 @@ private const val RETRY_DELAY_MS = 30_000L
 
 private class WhatsAppDeliveryException(
     val retryable: Boolean,
+    val category: String,
     detail: String,
 ) : IOException(detail)
+
+private fun errorChain(error: Throwable): List<Throwable> = buildList {
+    val seen = HashSet<Throwable>()
+    var current: Throwable? = error
+    while (current != null && seen.add(current)) {
+        add(current)
+        current = current.cause
+    }
+}
+
+/** Safe diagnostic text: types and HTTP status only; never endpoint, token or message data. */
+private fun describeWhatsAppError(error: Throwable): String {
+    val chain = errorChain(error)
+    val primary = chain.first()
+    val cause = chain.drop(1).firstOrNull()
+    val base = when (primary) {
+        is WhatsAppDeliveryException -> "${primary.category}: ${primary.message ?: "request failed"}"
+        is UnknownHostException -> "DNS lookup failed"
+        is SocketTimeoutException -> "network timeout"
+        is ConnectException -> "connection failed"
+        is IOException -> "network I/O failure"
+        is IllegalArgumentException -> "invalid endpoint configuration"
+        else -> "unexpected ${primary.javaClass.simpleName}"
+    }
+    return if (cause == null) base else "$base (cause=${cause.javaClass.simpleName})"
+}
+
+private fun isRetryableWhatsAppError(error: Throwable): Boolean =
+    errorChain(error).any {
+        it is WhatsAppDeliveryException && it.retryable ||
+            it is UnknownHostException || it is SocketTimeoutException ||
+            it is ConnectException || it is IOException
+    }
 
 class WhatsAppBridgeStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -149,12 +183,15 @@ object WhatsAppBridge {
         }.build()
         try {
             diagnosticHttp.newCall(request).execute().use { response ->
-                if (response.code >= 500) error("HTTP ${response.code}")
+                if (!response.isSuccessful) {
+                    val retryable = response.code == 408 || response.code == 429 || response.code >= 500
+                    throw WhatsAppDeliveryException(retryable, "HTTP", "HTTP ${response.code}")
+                }
                 WhatsAppBridgeStore(context).saveSuccess()
                 return "HTTP ${response.code}"
             }
         } catch (e: Exception) {
-            WhatsAppBridgeStore(context).saveFailure(e.javaClass.simpleName)
+            WhatsAppBridgeStore(context).saveFailure(describeWhatsAppError(e))
             throw e
         }
     }
@@ -222,27 +259,38 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                 while (true) {
                     val messages = store.snapshot()
                     if (messages.isEmpty()) break
-                    var failed = false
+                    var retryableFailure = false
+                    var delivered = false
                     for (message in messages) {
                         val id = message.optString("id")
                         try {
                             val reply = send(settings, message)
                             store.remove(id)
                             store.saveSuccess()
+                            delivered = true
                             if (reply.isNotBlank() && settings.whatsappRepliesEnabled) {
                                 showReply(message.optString("senderName"), reply)
                             }
                         } catch (e: Exception) {
-                            val detail = describeError(e)
+                            val detail = describeWhatsAppError(e)
                             store.saveFailure(detail)
                             AppLog.w("WhatsApp bridge delivery deferred: $detail")
                             notifyAdminError(detail)
-                            if (isRetryable(e)) scheduleRetry()
-                            failed = true
-                            break
+                            if (isRetryableWhatsAppError(e)) {
+                                retryableFailure = true
+                                break
+                            }
+                            // Keep the failed item for inspection/retry, but do not let one
+                            // malformed or rejected item block the rest of the queue.
                         }
                     }
-                    if (failed) break
+                    if (retryableFailure) {
+                        scheduleRetry()
+                        break
+                    }
+                    // Every remaining item failed permanently; avoid a tight loop. A later
+                    // network callback, settings change or explicit retry can try them again.
+                    if (!delivered) break
                 }
             } finally {
                 draining.set(false)
@@ -274,23 +322,6 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         )
     }
 
-    private fun isRetryable(error: Throwable): Boolean = when (error) {
-        is WhatsAppDeliveryException -> error.retryable
-        is UnknownHostException, is SocketTimeoutException, is ConnectException, is IOException -> true
-        else -> false
-    }
-
-    /** Deliberately omits endpoint, token, message contents and raw exception text. */
-    private fun describeError(error: Throwable): String = when (error) {
-        is WhatsAppDeliveryException -> error.message ?: "HTTP request failed"
-        is UnknownHostException -> "DNS lookup failed"
-        is SocketTimeoutException -> "network timeout"
-        is ConnectException -> "connection failed"
-        is IOException -> "network I/O failure"
-        is IllegalArgumentException -> "invalid endpoint configuration"
-        else -> "unexpected ${error.javaClass.simpleName}"
-    }
-
     private fun send(settings: GatewaySettings, message: JSONObject): String {
         val payload = JSONObject(message.toString()).apply {
             put("sender", optString("senderName"))
@@ -304,10 +335,15 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         http.newCall(requestBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) {
                 val retryable = response.code == 408 || response.code == 429 || response.code >= 500
-                throw WhatsAppDeliveryException(retryable, "HTTP ${response.code}")
+                throw WhatsAppDeliveryException(retryable, "HTTP", "HTTP ${response.code}")
             }
             val body = response.body?.string().orEmpty()
-            return runCatching { JSONObject(body).optString("reply") }.getOrDefault("").trim()
+            if (body.isBlank()) return ""
+            return try {
+                JSONObject(body).optString("reply").trim()
+            } catch (e: Exception) {
+                throw WhatsAppDeliveryException(false, "invalid server response", "invalid JSON")
+            }
         }
     }
 
