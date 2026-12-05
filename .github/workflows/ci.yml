@@ -40,6 +40,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Install control bridge dependencies
+        working-directory: control-bridge
+        run: npm ci
       - run: node control-bridge/smoke-test.mjs
 
   android-unit-tests:
