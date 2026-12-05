@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -24,6 +25,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,6 +43,12 @@ private const val LAST_ERROR_KEY = "last_error"
 private const val CONNECTED_KEY = "connected"
 private const val MAX_QUEUE = 100
 private const val MAX_SEEN = 300
+private const val RETRY_DELAY_MS = 30_000L
+
+private class WhatsAppDeliveryException(
+    val retryable: Boolean,
+    detail: String,
+) : IOException(detail)
 
 class WhatsAppBridgeStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -155,6 +166,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
     private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private lateinit var connectivity: ConnectivityManager
     private val draining = AtomicBoolean(false)
+    private val retryScheduled = AtomicBoolean(false)
     private var lastErrorAlertAt = 0L
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) { drainQueue() }
@@ -221,9 +233,11 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                                 showReply(message.optString("senderName"), reply)
                             }
                         } catch (e: Exception) {
-                            store.saveFailure(e.javaClass.simpleName)
-                            AppLog.w("WhatsApp bridge delivery deferred: ${e.javaClass.simpleName}")
-                            notifyAdminError(e)
+                            val detail = describeError(e)
+                            store.saveFailure(detail)
+                            AppLog.w("WhatsApp bridge delivery deferred: $detail")
+                            notifyAdminError(detail)
+                            if (isRetryable(e)) scheduleRetry()
                             failed = true
                             break
                         }
@@ -236,7 +250,16 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         }
     }
 
-    private fun notifyAdminError(error: Exception) {
+    private fun scheduleRetry() {
+        if (!retryScheduled.compareAndSet(false, true)) return
+        scope.launch {
+            delay(RETRY_DELAY_MS)
+            retryScheduled.set(false)
+            drainQueue()
+        }
+    }
+
+    private fun notifyAdminError(detail: String) {
         val now = System.currentTimeMillis()
         synchronized(this) {
             if (now - lastErrorAlertAt < ERROR_ALERT_COOLDOWN_MS) return
@@ -245,10 +268,27 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         val pending = runCatching { store.pendingCount() }.getOrDefault(-1)
         GatewayRuntime.get(this).onAdminAlert?.invoke(
             "⚠️ خطأ جسر WhatsApp\n" +
-                "النوع: ${error.javaClass.simpleName}\n" +
+                "السبب: $detail\n" +
                 "الرسائل المعلقة: $pending\n" +
                 "سيُعاد الإرسال عند عودة الاتصال."
         )
+    }
+
+    private fun isRetryable(error: Throwable): Boolean = when (error) {
+        is WhatsAppDeliveryException -> error.retryable
+        is UnknownHostException, is SocketTimeoutException, is ConnectException, is IOException -> true
+        else -> false
+    }
+
+    /** Deliberately omits endpoint, token, message contents and raw exception text. */
+    private fun describeError(error: Throwable): String = when (error) {
+        is WhatsAppDeliveryException -> error.message ?: "HTTP request failed"
+        is UnknownHostException -> "DNS lookup failed"
+        is SocketTimeoutException -> "network timeout"
+        is ConnectException -> "connection failed"
+        is IOException -> "network I/O failure"
+        is IllegalArgumentException -> "invalid endpoint configuration"
+        else -> "unexpected ${error.javaClass.simpleName}"
     }
 
     private fun send(settings: GatewaySettings, message: JSONObject): String {
@@ -262,7 +302,10 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             .header("Accept", "application/json")
         if (settings.whatsappToken.isNotBlank()) requestBuilder.header("X-Voicx-WhatsApp-Token", settings.whatsappToken)
         http.newCall(requestBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful) error("HTTP ${response.code}")
+            if (!response.isSuccessful) {
+                val retryable = response.code == 408 || response.code == 429 || response.code >= 500
+                throw WhatsAppDeliveryException(retryable, "HTTP ${response.code}")
+            }
             val body = response.body?.string().orEmpty()
             return runCatching { JSONObject(body).optString("reply") }.getOrDefault("").trim()
         }
