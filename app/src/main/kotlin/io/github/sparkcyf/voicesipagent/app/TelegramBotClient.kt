@@ -73,19 +73,39 @@ internal class TelegramBotClient(
     }
 
     fun sendMessage(chatId: Long, text: String, buttons: List<List<AdminButton>> = emptyList()): Long? {
-        require(text.length <= 3_900)
-        val body = JSONObject().put("chat_id", chatId).put("text", text)
-        if (buttons.isNotEmpty()) {
-            val rows = JSONArray()
-            buttons.forEach { row ->
-                val cells = JSONArray()
-                row.forEach { button ->
-                    cells.put(JSONObject().put("text", button.title).put("callback_data", button.callbackData))
+        var lastMessageId: Long? = null
+        val chunks = splitMessage(text)
+        chunks.forEachIndexed { index, chunk ->
+            val body = JSONObject().put("chat_id", chatId).put("text", chunk)
+            // Attach buttons only to the final chunk so a long panel remains one action surface.
+            if (index == chunks.lastIndex && buttons.isNotEmpty()) {
+                val rows = JSONArray()
+                buttons.forEach { row ->
+                    val cells = JSONArray()
+                    row.forEach { button -> cells.put(JSONObject().put("text", button.title).put("callback_data", button.callbackData)) }
+                    rows.put(cells)
                 }
-                rows.put(cells)
+                body.put("reply_markup", JSONObject().put("inline_keyboard", rows))
             }
-            body.put("reply_markup", JSONObject().put("inline_keyboard", rows))
+            lastMessageId = request("POST", "/sendMessage", body).optJSONObject("result")
+                ?.optLong("message_id")?.takeIf { it > 0L } ?: lastMessageId
         }
+        return lastMessageId
+    }
+
+    private fun splitMessage(text: String): List<String> {
+        if (text.length <= MAX_MESSAGE_LENGTH) return listOf(text)
+        val chunks = ArrayList<String>()
+        var remaining = text
+        while (remaining.length > MAX_MESSAGE_LENGTH) {
+            val boundary = remaining.lastIndexOf('\n', MAX_MESSAGE_LENGTH)
+                .takeIf { it > 0 } ?: MAX_MESSAGE_LENGTH
+            chunks += remaining.substring(0, boundary)
+            remaining = remaining.substring(boundary).trimStart('\n')
+        }
+        if (remaining.isNotEmpty()) chunks += remaining
+        return chunks
+    }
         return request("POST", "/sendMessage", body).optJSONObject("result")?.optLong("message_id")?.takeIf { it > 0L }
     }
 
@@ -149,6 +169,10 @@ internal class TelegramBotClient(
             if (isPoll && activePoll === connection) activePoll = null
             connection.disconnect()
         }
+    }
+
+    private companion object {
+        const val MAX_MESSAGE_LENGTH = 3_900
     }
 }
 

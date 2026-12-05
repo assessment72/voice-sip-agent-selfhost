@@ -139,6 +139,13 @@ class WhatsAppBridgeStore(context: Context) {
         true
     }
 
+    fun clearLocalReplyClaim(id: String) = synchronized(lock) {
+        val old = readArray(LOCAL_REPLIES_KEY)
+        val next = JSONArray()
+        for (i in 0 until old.length()) if (old.optJSONObject(i)?.optString("id") != id) next.put(old.get(i))
+        write(LOCAL_REPLIES_KEY, next)
+    }
+
     fun pendingCount() = snapshot().size
 
     fun saveSuccess(at: Long = System.currentTimeMillis()) = synchronized(lock) {
@@ -245,8 +252,12 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         if (settings.whatsappLocalRepliesEnabled) {
             val action = findReplyAction(sbn.notification)
             val reply = settings.whatsappLocalReplyText.trim()
-            if (action != null && reply.isNotBlank() && store.claimLocalReply(id)) {
-                sendLocalReply(action, reply)
+            when {
+                reply.isBlank() -> AppLog.w("WhatsApp local reply skipped: reply text is empty")
+                action == null -> AppLog.w(
+                    "WhatsApp local reply skipped: no text Reply action (actions=${sbn.notification.actions?.size ?: 0})",
+                )
+                store.claimLocalReply(id) && !sendLocalReply(action, reply) -> store.clearLocalReplyClaim(id)
             }
         }
         if (settings.whatsappEnabled) {
@@ -262,21 +273,24 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             action.remoteInputs?.any { !it.isDataOnly } == true
         }
 
-    private fun sendLocalReply(action: Notification.Action, reply: String) {
-        val inputs = action.remoteInputs ?: return
+    private fun sendLocalReply(action: Notification.Action, reply: String): Boolean {
+        val inputs = action.remoteInputs ?: return false
         val intent = Intent()
         val results = Bundle().apply {
             inputs.filterNot { it.isDataOnly }.forEach { putCharSequence(it.resultKey, reply) }
         }
-        if (results.isEmpty) return
+        if (results.isEmpty()) return false
         RemoteInput.addResultsToIntent(inputs, intent, results)
         try {
             action.actionIntent.send(this, 0, intent)
             AppLog.i("WhatsApp local reply sent")
+            return true
         } catch (_: PendingIntent.CanceledException) {
             AppLog.w("WhatsApp local reply deferred: reply action canceled")
+            return false
         } catch (error: Exception) {
             AppLog.w("WhatsApp local reply failed: ${error.javaClass.simpleName}")
+            return false
         }
     }
 
