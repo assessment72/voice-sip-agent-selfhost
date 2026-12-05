@@ -48,6 +48,8 @@ private const val MAX_QUEUE = 100
 private const val MAX_SEEN = 300
 private const val RETRY_DELAY_MS = 30_000L
 private const val LOCAL_REPLY_COOLDOWN_MS = 5 * 60_000L
+private const val LOCAL_REPLY_MAX_ATTEMPTS = 3
+private const val LOCAL_REPLY_RETRY_DELAY_MS = 1_000L
 
 private class WhatsAppDeliveryException(
     val retryable: Boolean,
@@ -257,7 +259,17 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                 action == null -> AppLog.w(
                     "WhatsApp local reply skipped: no text Reply action (actions=${sbn.notification.actions?.size ?: 0})",
                 )
-                store.claimLocalReply(id) && !sendLocalReply(action, reply) -> store.clearLocalReplyClaim(id)
+                store.claimLocalReply(id) -> {
+                    scope.launch {
+                        var sent = false
+                        try {
+                            sent = sendLocalReplyWithRetry(action, reply)
+                        } finally {
+                            // A failed/cancelled attempt must not suppress a later notification.
+                            if (!sent) store.clearLocalReplyClaim(id)
+                        }
+                    }
+                }
             }
         }
         if (settings.whatsappEnabled) {
@@ -292,6 +304,15 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             AppLog.w("WhatsApp local reply failed: ${error.javaClass.simpleName}")
             return false
         }
+    }
+
+    private suspend fun sendLocalReplyWithRetry(action: Notification.Action, reply: String): Boolean {
+        repeat(LOCAL_REPLY_MAX_ATTEMPTS) { attempt ->
+            if (sendLocalReply(action, reply)) return true
+            if (attempt < LOCAL_REPLY_MAX_ATTEMPTS - 1) delay(LOCAL_REPLY_RETRY_DELAY_MS)
+        }
+        AppLog.w("WhatsApp local reply failed after $LOCAL_REPLY_MAX_ATTEMPTS attempts")
+        return false
     }
 
     private fun extract(sbn: StatusBarNotification): JSONObject? {
