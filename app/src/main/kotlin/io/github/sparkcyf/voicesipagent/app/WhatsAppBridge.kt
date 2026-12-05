@@ -19,7 +19,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -225,7 +227,10 @@ object WhatsAppBridge {
 }
 
 class WhatsAppNotificationListenerService : NotificationListenerService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceJob = SupervisorJob()
+    private val networkScope = CoroutineScope(serviceJob + Dispatchers.IO)
+    private val localReplyScope = CoroutineScope(serviceJob + Dispatchers.IO.limitedParallelism(2))
+    private val inFlightReplies = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private lateinit var store: WhatsAppBridgeStore
     private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private lateinit var connectivity: ConnectivityManager
@@ -259,17 +264,19 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                 action == null -> AppLog.w(
                     "WhatsApp local reply skipped: no text Reply action (actions=${sbn.notification.actions?.size ?: 0})",
                 )
-                store.claimLocalReply(id) -> {
-                    scope.launch {
+                inFlightReplies.add(id) && store.claimLocalReply(id) -> {
+                    localReplyScope.launch {
                         var sent = false
                         try {
                             sent = sendLocalReplyWithRetry(action, reply)
                         } finally {
                             // A failed/cancelled attempt must not suppress a later notification.
                             if (!sent) store.clearLocalReplyClaim(id)
+                            inFlightReplies.remove(id)
                         }
                     }
                 }
+                else -> inFlightReplies.remove(id)
             }
         }
         if (settings.whatsappEnabled) {
@@ -308,6 +315,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
 
     private suspend fun sendLocalReplyWithRetry(action: Notification.Action, reply: String): Boolean {
         repeat(LOCAL_REPLY_MAX_ATTEMPTS) { attempt ->
+            if (!currentCoroutineContext().isActive) return false
             if (sendLocalReply(action, reply)) return true
             if (attempt < LOCAL_REPLY_MAX_ATTEMPTS - 1) delay(LOCAL_REPLY_RETRY_DELAY_MS)
         }
@@ -336,7 +344,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
 
     private fun drainQueue() {
         if (!draining.compareAndSet(false, true)) return
-        scope.launch {
+        networkScope.launch {
             try {
                 val settings = SettingsStore(this@WhatsAppNotificationListenerService).load()
                 if (!settings.whatsappEnabled) return@launch
@@ -386,7 +394,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
 
     private fun scheduleRetry() {
         if (!retryScheduled.compareAndSet(false, true)) return
-        scope.launch {
+        networkScope.launch {
             delay(RETRY_DELAY_MS)
             retryScheduled.set(false)
             drainQueue()
@@ -453,7 +461,8 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
 
     override fun onDestroy() {
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
-        scope.cancel(); http.dispatcher.cancelAll(); http.connectionPool.evictAll(); super.onDestroy()
+        serviceJob.cancel(); inFlightReplies.clear()
+        http.dispatcher.cancelAll(); http.connectionPool.evictAll(); super.onDestroy()
     }
 
     companion object {
