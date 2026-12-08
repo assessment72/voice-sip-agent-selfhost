@@ -318,14 +318,57 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                     OutlinedButton(onClick = requestDialer, enabled = !h.dialerChangeRunning) { Text(t("Стать звонилкой по умолчанию", "Become default dialer")) }
                 }
                 OutlinedButton(onClick = chooseDialer, enabled = !h.dialerChangeRunning) { Text(t("Выбрать звонилку в настройках", "Choose dialer in Settings")) }
-                Choice(t("Способ захвата звука", "Cellular audio"), listOf(AudioMethod.AUTO, AudioMethod.LEGACY, AudioMethod.OFFICIAL), cur.audioMethod,
-                    { when (it) { AudioMethod.AUTO -> t("Авто", "Automatic"); AudioMethod.LEGACY -> t("Прямой тракт", "Direct telephony"); else -> t("Переадресация", "Call redirection") } },
+                val directAudioReady = h.privileged?.get(HealthKeys.DIRECT_AUDIO)
+                val redirectAudioReady = h.privileged?.get(HealthKeys.REDIRECT_AUDIO)
+                Choice(t("Источник звука SIM-звонка", "SIM call audio source"), listOf(AudioMethod.AUTO, AudioMethod.LEGACY, AudioMethod.OFFICIAL), cur.audioMethod,
+                    { when (it) { AudioMethod.AUTO -> "AUTO"; AudioMethod.LEGACY -> "DIRECT"; else -> "OFFICIAL" } },
                     enabled = { it != AudioMethod.OFFICIAL || Build.VERSION.SDK_INT >= 33 }, info = "audio_method") {
                     rt.applySettings(cur.copy(audioMethod = it))
                 }
-                Text(t("★ Если звонок соединился, но никого не слышно — переключай именно этот параметр (подробно в ⓘ).",
-                        "★ If a call connects but nobody is heard, switch this very setting (details in ⓘ)."),
-                    style = MaterialTheme.typography.bodySmall)
+                val audioMethodExplanation = when (currentUiLang) {
+                    UiLang.AR -> when (cur.audioMethod) {
+                        AudioMethod.AUTO -> "AUTO يجرب OFFICIAL أولاً ثم يعود إلى DIRECT إذا تعذر فتحه. راقب method= في ملخص tap لمعرفة المسار الذي استُخدم فعلياً."
+                        AudioMethod.LEGACY -> "DIRECT يقرأ VOICE_DOWNLINK مباشرةً. راقب method= وrawProbeNonZero وdownPeak في ملخص tap."
+                        else -> "OFFICIAL يستخدم مسار إعادة توجيه صوت المكالمة في Android. راقب method= في ملخص tap للتأكد من أنه فُتح فعلياً."
+                    }
+                    UiLang.EN -> when (cur.audioMethod) {
+                        AudioMethod.AUTO -> "AUTO tries OFFICIAL first, then falls back to DIRECT if it cannot open. Check method= in the tap summary to see what actually ran."
+                        AudioMethod.LEGACY -> "DIRECT reads VOICE_DOWNLINK. Check method=, rawProbeNonZero, and downPeak in the tap summary."
+                        else -> "OFFICIAL uses Android call-audio redirection. Check method= in the tap summary to confirm it opened."
+                    }
+                    UiLang.RU -> when (cur.audioMethod) {
+                        AudioMethod.AUTO -> "AUTO сначала пробует OFFICIAL, затем переходит на DIRECT, если открыть его не удалось. Фактический путь смотри в method= в сводке tap."
+                        AudioMethod.LEGACY -> "DIRECT читает VOICE_DOWNLINK. Проверь method=, rawProbeNonZero и downPeak в сводке tap."
+                        else -> "OFFICIAL использует перенаправление аудио звонка Android. Проверь method= в сводке tap, чтобы убедиться, что путь открылся."
+                    }
+                }
+                Text(audioMethodExplanation, style = MaterialTheme.typography.bodySmall)
+                val availableLabel = when (currentUiLang) {
+                    UiLang.AR -> Triple("متاح", "غير متاح", "غير معروف")
+                    UiLang.EN -> Triple("available", "unavailable", "unknown")
+                    UiLang.RU -> Triple("доступен", "недоступен", "неизвестно")
+                }
+                val directStatus = when (directAudioReady) {
+                    true -> availableLabel.first
+                    false -> availableLabel.second
+                    null -> availableLabel.third
+                }
+                val redirectStatus = when (redirectAudioReady) {
+                    true -> availableLabel.first
+                    false -> availableLabel.second
+                    null -> availableLabel.third
+                }
+                val routeCheck = when (currentUiLang) {
+                    UiLang.AR -> "فحص مسبق فقط — DIRECT: $directStatus · OFFICIAL: $redirectStatus. الجاهزية لا تثبت أن عينات صوت فعلية وصلت."
+                    UiLang.EN -> "Preflight only — DIRECT: $directStatus · OFFICIAL: $redirectStatus. Readiness does not prove that audio samples arrived."
+                    UiLang.RU -> "Только предварительная проверка — DIRECT: $directStatus · OFFICIAL: $redirectStatus. Готовность не доказывает поступление аудиосэмплов."
+                }
+                Text(routeCheck, style = MaterialTheme.typography.bodySmall)
+                val audioContext = LocalContext.current
+                OutlinedButton(onClick = {
+                    val clipboard = audioContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Voicx audio diagnostics", rt.statusReport()))
+                }) { Text(t("Скопировать диагностику аудио", "Copy audio diagnostics")) }
                 Toggle(t("Глушить динамик шлюза", "Mute local call output"), cur.muteEarpiece, { rt.setMuteEarpiece(it) }, info = "mute_earpiece") {
                     val backendAvailable = when (cur.audioMethod) {
                         AudioMethod.LEGACY -> h.privileged?.get(HealthKeys.DIRECT_AUDIO) == true

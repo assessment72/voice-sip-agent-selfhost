@@ -81,6 +81,8 @@ private val arabicUi = mapOf(
     "Restore manually below when needed." to "يمكن الاستعادة يدوياً من الأسفل عند الحاجة.",
     "Become default dialer" to "تعيين التطبيق كهاتف افتراضي",
     "Cellular audio" to "صوت شبكة الهاتف",
+    "SIM call audio source" to "مصدر صوت مكالمة SIM",
+    "Copy audio diagnostics" to "نسخ تشخيص الصوت",
     "Direct telephony" to "المسار الهاتفي المباشر",
     "Call redirection" to "إعادة توجيه المكالمة",
     "Mute local call output" to "كتم صوت المكالمة على هذا الهاتف",
@@ -268,16 +270,16 @@ fun helpText(key: String, lang: UiLang): Pair<String, String>? {
             "Если шлюз был «телефоном по умолчанию» — при выключении оставить роль за ним, а не возвращать прежнюю звонилку. Применяется при следующем выключении.",
             "If the gateway was the default phone app, keep that role when switching off instead of restoring the previous dialer. Applies at the next switch-off.",
         )
-        "audio_method" -> p(
-            "Способ захвата звука", "Cellular audio method",
-            "САМЫЙ ВАЖНЫЙ параметр при проблемах со звуком — зависит от модели телефона.\n\n• Direct telephony — прямой захват тракта телефонии (рабочий на многих Qualcomm, в т.ч. Nubia).\n• Call redirection — официальная переадресация звука (Android 13+), на части устройств не работает.\n• Automatic — выбор сам, но иногда ошибается.\n\nКак проверить: включи «pjsip debug log», позвони, в журнале найди строку «tap closed … method=… backendFailures=…». Правильный метод: backendFailures ПУСТО и собеседники слышат друг друга. Если тишина или есть «record read 0» — переключи метод и позвони снова.",
-            "THE most important setting for audio problems — it depends on the phone model.\n\n• Direct telephony — direct capture of the telephony path (works on many Qualcomm phones, incl. Nubia).\n• Call redirection — the official call-audio redirection (Android 13+); fails on some devices.\n• Automatic — chooses for you, but sometimes wrongly.\n\nHow to check: turn on «pjsip debug log», make a call, find the log line «tap closed … method=… backendFailures=…». The right method shows backendFailures EMPTY and both sides hear each other. If there's silence or «record read 0», switch the method and call again.",
-        )
-        "mute_earpiece" -> p(
-            "Глушить динамик шлюза", "Mute local call output",
-            "Глушить звук вызова из динамика самого телефона-шлюза, пока идёт мост (чтобы он не «фонил» рядом). Применяется со следующего звонка.",
-            "Mute the call audio from the gateway phone's own speaker while bridging. Applies from the next call.",
-        )
+        "audio_method" -> when (lang) {
+            UiLang.RU -> "Способ захвата звука" to "Определяет источник аудио сотового звонка.\n\n• DIRECT читает VOICE_DOWNLINK напрямую.\n• OFFICIAL использует API перенаправления звука звонка в Android 13+.\n• AUTO сначала пробует OFFICIAL, затем DIRECT, если официальный путь не открылся.\n\nНастройка применяется со следующего звонка. Для сравнения не меняй настройку локального приглушения и попроси собеседника говорить. В итоговой строке tap проверь method=, rawProbeNonZero и downPeak. Пустой backendFailures не означает, что в записи есть звук."
+            UiLang.EN -> "Cellular audio capture method" to "Selects the source for cellular call audio.\n\n• DIRECT reads VOICE_DOWNLINK directly.\n• OFFICIAL uses Android 13+ call-audio redirection APIs.\n• AUTO tries OFFICIAL first, then DIRECT if the official route cannot open.\n\nApplies from the next call. For comparison, keep local output mute unchanged and ask the other party to speak. In the final tap summary, check method=, rawProbeNonZero, and downPeak. An empty backendFailures field does not mean audio was captured."
+            UiLang.AR -> "طريقة التقاط صوت المكالمة" to "يحدد مصدر صوت مكالمة SIM.\n\n• DIRECT يقرأ VOICE_DOWNLINK مباشرةً.\n• OFFICIAL يستخدم واجهة إعادة توجيه صوت المكالمة في Android 13 أو أحدث.\n• AUTO يجرب OFFICIAL أولاً، ثم DIRECT إذا تعذر فتح المسار الرسمي.\n\nيُطبّق الاختيار من المكالمة التالية. للمقارنة، أبقِ كتم الخرج المحلي كما هو واطلب من الطرف الآخر التحدث. افحص method= وrawProbeNonZero وdownPeak في ملخص tap النهائي. خلو backendFailures لا يعني أن صوتًا قد التُقط."
+        }
+        "mute_earpiece" -> when (lang) {
+            UiLang.RU -> "Глушить динамик шлюза" to "При мосте глушит локальный звук вызова на телефоне-шлюзе. Настройка применяется со следующего звонка. Это настройка выходного звука; при сравнении DIRECT и OFFICIAL оставляй её в одном положении и проверяй захват по rawProbeNonZero и downPeak."
+            UiLang.EN -> "Mute local call output" to "Mutes call audio on the gateway phone while bridging. Applies from the next call. This controls local output; when comparing DIRECT and OFFICIAL, keep it unchanged and verify capture with rawProbeNonZero and downPeak."
+            UiLang.AR -> "كتم خرج المكالمة المحلي" to "يكتم صوت المكالمة على هاتف البوابة أثناء الربط، ويُطبّق من المكالمة التالية. هذا الخيار لخرج الهاتف المحلي؛ عند مقارنة DIRECT وOFFICIAL أبقه على الوضع نفسه، وتحقق من الالتقاط عبر rawProbeNonZero وdownPeak."
+        }
         "loopback" -> p(
             "Эхо-тест", "Loopback test",
             "Диагностика: входящие звонки не соединяются с софтфоном, а возвращаются эхом звонящему. Удобно проверить сам звуковой тракт. В обычной работе — выкл.",
