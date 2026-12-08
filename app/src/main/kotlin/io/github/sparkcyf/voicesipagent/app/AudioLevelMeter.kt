@@ -28,10 +28,14 @@ internal class AudioLevelMeter {
         if (framePeak < SILENT_PEAK) nearSilentFrames++
     }
 
+    /** True only after at least three seconds of frames whose samples were all exact digital zero. */
+    fun isCaptureDead(minFrames: Long = DEAD_CAPTURE_FRAMES): Boolean = frames >= minFrames && peak == 0
+
     fun peakDbfs(): Double? = if (samples == 0L) null else dbfs(peak.toDouble())
     fun rmsDbfs(): Double? = if (samples == 0L) null else dbfs(sqrt(sumSquares / samples))
 
     companion object {
+        const val DEAD_CAPTURE_FRAMES = 150L // 150 frames × 20 ms = 3 s
         /** A frame whose largest sample stays below this (about -44 dBFS) is treated as near-silent. */
         const val SILENT_PEAK = 200
         private const val FLOOR_DBFS = -96.0

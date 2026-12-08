@@ -110,6 +110,7 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
     val h by rt.health.collectAsState()
     val log by AppLog.tail.collectAsState()
     val cur by rt.settingsFlow.collectAsState()
+    val automaticAudioMethod by rt.automaticAudioMethod.collectAsState()
     var phasePage by remember { mutableStateOf(PhaseOnePage.HOME) }
     var selectedCustomerId by remember { mutableStateOf<String?>(null) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -364,6 +365,31 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                     UiLang.RU -> "Только предварительная проверка — DIRECT: $directStatus · OFFICIAL: $redirectStatus. Готовность не доказывает поступление аудиосэмплов."
                 }
                 Text(routeCheck, style = MaterialTheme.typography.bodySmall)
+                Toggle(
+                    t("Адаптивное переключение аудио", "Adaptive audio fallback"),
+                    cur.adaptiveAudioFallbackEnabled,
+                    { rt.setAdaptiveAudioFallback(it) },
+                ) {
+                    when (currentUiLang) {
+                        UiLang.AR -> "في وضع AUTO، إذا رُصدت عينات صفرية تماماً لمدة 3 ثوانٍ أثناء مكالمة Gemini، سيجرب المكالمة التالية مساراً آخر. لا يغيّر الاختيار اليدوي."
+                        UiLang.EN -> "In AUTO, 3 seconds of exact digital silence during a Gemini call makes the next call try the alternate path. Manual selections are never changed."
+                        UiLang.RU -> "В режиме AUTO три секунды цифровых нулей во время звонка Gemini заставят следующий звонок проверить другой тракт. Ручной выбор не меняется."
+                    }
+                }
+                if (automaticAudioMethod != null) {
+                    val learnedMethod = if (automaticAudioMethod == AudioMethod.LEGACY) "DIRECT" else "OFFICIAL"
+                    Text(
+                        when (currentUiLang) {
+                            UiLang.AR -> "تعلّم AUTO أن المسار السابق صامت؛ سيستخدم $learnedMethod مؤقتاً في المكالمات التالية."
+                            UiLang.EN -> "AUTO detected a silent capture; $learnedMethod will be tried temporarily on subsequent calls."
+                            UiLang.RU -> "AUTO обнаружил тишину захвата; следующие вызовы временно попробуют $learnedMethod."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedButton(onClick = { rt.resetAdaptiveAudioFallback() }) {
+                        Text(t("Сбросить выбор AUTO", "Reset AUTO fallback"))
+                    }
+                }
                 val audioContext = LocalContext.current
                 OutlinedButton(onClick = {
                     val clipboard = audioContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager

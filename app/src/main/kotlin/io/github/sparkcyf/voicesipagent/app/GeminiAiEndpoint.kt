@@ -652,6 +652,7 @@ internal class GeminiAiEndpoint(
         @Volatile private var callerSpeechVersion = 0L
         @Volatile private var silenceFollowUpCount = 0
         @Volatile private var silenceCheck: ScheduledFuture<*>? = null
+        private val captureDeadReported = AtomicBoolean(false)
         private val prompt = """أنت مساعد مبيعات آلي تابع لفريق المبيعات، ولست موظفاً بشرياً. إذا سأل العميل عن هويتك فقل بوضوح إنك مساعد آلي يساعد فريق المبيعات، ولا تدّع أنك موظف أو أنك أجريت تحققاً بشرياً.
         أنت متخصص في تسويق توريد الديزل والوقود للشركات والمشاريع ومحطات الوقود والمصانع والمقاولين.
 
@@ -752,6 +753,14 @@ ${context.salesInfo}
          */
         private fun scheduleCallerSilenceRecovery() {
             if (state != LegState.CONNECTED || silenceFollowUpCount >= 3) return
+            if (port.inputMeter.isCaptureDead()) {
+                // Several seconds of exact digital zero means the capture path is broken, not that the caller is quiet.
+                if (captureDeadReported.compareAndSet(false, true)) {
+                    AppLog.w("AI_CALL_CAPTURE_DEAD frames=${port.inputMeter.frames}; skipping silence follow-ups")
+                    AudioCaptureHealth.reportDead()
+                }
+                return
+            }
             silenceCheck?.cancel(false)
             val expectedSpeechVersion = callerSpeechVersion
             // turnComplete can arrive while the cellular output queue is still playing.

@@ -111,6 +111,13 @@ class GatewayRuntime private constructor(context: Context) {
     private val _settings = MutableStateFlow(settingsStore.load())
     val settingsFlow: StateFlow<GatewaySettings> = _settings
     val settings: GatewaySettings get() = _settings.value
+    private val _automaticAudioMethod = MutableStateFlow<Int?>(null)
+    val automaticAudioMethod: StateFlow<Int?> = _automaticAudioMethod
+    private val adaptiveAudioFallback = AutoAudioMethodFallback(
+        enabled = { settings.adaptiveAudioFallbackEnabled },
+        officialSupported = { Build.VERSION.SDK_INT >= 33 },
+        onMethodChanged = { _automaticAudioMethod.value = it },
+    )
     private val firebaseStore = VoicxFirebaseStore(app)
     private val customers = VoicxCustomerRepository(firebaseStore)
     private val customerOutreach = CustomerOutreachCoordinator(app, customers, { settings }) { AppLog.i(it) }
@@ -134,7 +141,8 @@ class GatewayRuntime private constructor(context: Context) {
     private fun audioFormat() = PcmFormat.NARROWBAND
 
     val cellular = CellularEndpoint(app,
-        PrivilegedAudioOpener(shizuku, { settings.audioMethod }, { settings.muteEarpiece }, ::audioFormat),
+        PrivilegedAudioOpener(shizuku, { settings.audioMethod }, { settings.muteEarpiece }, ::audioFormat,
+            adaptiveFallback = adaptiveAudioFallback),
         logger = { AppLog.i(it) },
     )
     private val gemini = GeminiAiEndpoint(
@@ -2095,12 +2103,16 @@ class GatewayRuntime private constructor(context: Context) {
             return@execute
         }
         val old = settings
+        if (old.audioMethod != new.audioMethod || (old.adaptiveAudioFallbackEnabled && !new.adaptiveAudioFallbackEnabled)) {
+            adaptiveAudioFallback.reset()
+        }
         settingsStore.save(new)
         _settings.value = new
         AppLog.i("settings saved ($new)")
         val platformOnly = old.copy(audioMethod = new.audioMethod, callAccess = new.callAccess,
             muteEarpiece = new.muteEarpiece, sipDebugLog = new.sipDebugLog,
-            keepDefaultDialer = new.keepDefaultDialer) == new
+            keepDefaultDialer = new.keepDefaultDialer,
+            adaptiveAudioFallbackEnabled = new.adaptiveAudioFallbackEnabled) == new
         if (!platformOnly) { startSip(); rebuildBridge() }
         configureCallAccess()
         runSetup()
@@ -2117,6 +2129,19 @@ class GatewayRuntime private constructor(context: Context) {
     fun setMuteEarpiece(on: Boolean) = worker.execute {
         settingsStore.save(settings.copy(muteEarpiece = on).also { _settings.value = it })
         AppLog.i("earpiece mute ${if (on) "on" else "off"} (from next call)")
+    }
+
+    /** Enable/disable AUTO's per-process recovery after sustained digital-zero capture. */
+    fun setAdaptiveAudioFallback(on: Boolean) = worker.execute {
+        settingsStore.save(settings.copy(adaptiveAudioFallbackEnabled = on).also { _settings.value = it })
+        if (!on) adaptiveAudioFallback.reset()
+        AppLog.i("adaptive audio fallback ${if (on) "on" else "off"}")
+    }
+
+    /** Forget the temporarily learned route; AUTO will use its default policy on the next call. */
+    fun resetAdaptiveAudioFallback() = worker.execute {
+        adaptiveAudioFallback.reset()
+        AppLog.i("adaptive audio fallback reset")
     }
 
     /** UI-only preference; never touches SIP or the bridge. */

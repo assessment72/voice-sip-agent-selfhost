@@ -83,6 +83,8 @@ private val arabicUi = mapOf(
     "Cellular audio" to "صوت شبكة الهاتف",
     "SIM call audio source" to "مصدر صوت مكالمة SIM",
     "Copy audio diagnostics" to "نسخ تشخيص الصوت",
+    "Adaptive audio fallback" to "التبديل التكيفي لمسار الصوت",
+    "Reset AUTO fallback" to "إعادة ضبط مسار AUTO",
     "Direct telephony" to "المسار الهاتفي المباشر",
     "Call redirection" to "إعادة توجيه المكالمة",
     "Mute local call output" to "كتم صوت المكالمة على هذا الهاتف",

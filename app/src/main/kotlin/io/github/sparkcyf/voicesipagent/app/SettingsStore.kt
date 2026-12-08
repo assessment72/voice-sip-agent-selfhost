@@ -51,6 +51,8 @@ data class GatewaySettings(
     val allowedPrefixes: String = "",
     val busyPolicy: BusyPolicy = BusyPolicy.REJECT,
     val audioMethod: Int = AudioMethod.AUTO,
+    /** In AUTO mode, try the alternate audio backend on the next call after sustained digital silence. */
+    val adaptiveAudioFallbackEnabled: Boolean = true,
     val callAccess: Int = CallAccess.AUTO,
     /** Which SIP implementation backs the PBX side. */
     val sipStack: SipStack = SipStack.BUILTIN,
@@ -185,6 +187,7 @@ class SettingsStore(context: Context) {
         allowedPrefixes = prefs.getString("allowed_prefixes", "")!!,
         busyPolicy = runCatching { BusyPolicy.valueOf(prefs.getString("busy_policy", "REJECT")!!) }.getOrDefault(BusyPolicy.REJECT),
         audioMethod = prefs.getInt("audio_method", AudioMethod.AUTO).takeIf { it in 0..2 } ?: AudioMethod.AUTO,
+        adaptiveAudioFallbackEnabled = prefs.getBoolean("adaptive_audio_fallback", true),
         callAccess = prefs.getInt("call_access", CallAccess.AUTO).takeIf { it in 0..2 } ?: CallAccess.AUTO,
         sipStack = SipStack.of(prefs.getString("sip_stack", null)) ?: SipStack.BUILTIN,
         serverMode = prefs.getBoolean("server_mode", true),
@@ -261,6 +264,7 @@ class SettingsStore(context: Context) {
             .putString("allowed_prefixes", s.allowedPrefixes.trim())
             .putString("busy_policy", s.busyPolicy.name)
             .putInt("audio_method", s.audioMethod)
+            .putBoolean("adaptive_audio_fallback", s.adaptiveAudioFallbackEnabled)
             .putInt("call_access", s.callAccess)
             .putString("sip_stack", s.sipStack.id)
             .putBoolean("server_mode", s.serverMode)

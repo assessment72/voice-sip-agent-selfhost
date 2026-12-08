@@ -14,14 +14,26 @@ class PrivilegedAudioOpener(
     private val muteEarpiece: () -> Boolean,
     private val format: () -> PcmFormat,
     private val createPort: (ParcelFileDescriptor, PcmFormat, (String) -> Unit) -> PcmSocketPort = ::PcmSocketPort,
+    private val adaptiveFallback: AutoAudioMethodFallback? = null,
 ) : CallAudioOpener {
     private val lock = Any()
     private var generation = 0L
 
+    init {
+        if (adaptiveFallback != null) {
+            AudioCaptureHealth.listener = {
+                val selected = method()
+                adaptiveFallback.onCaptureDead(selected)
+                AppLog.w("capture dead; next automatic call uses method=${adaptiveFallback.effective(selected)}")
+            }
+        }
+    }
+
     override fun open(onLost: (String) -> Unit): CallAudioHandle = synchronized(lock) {
         val svc = shizuku.service ?: error("privileged service not connected (${shizuku.state})")
         val pcm = format()
-        val selectedMethod = method()
+        val configuredMethod = method()
+        val selectedMethod = adaptiveFallback?.effective(configuredMethod) ?: configuredMethod
         // This flag controls only the gateway handset speaker. The PCM port is opened and
         // bridged independently, so local muting must not mute SIP↔SIM capture or media delivery.
         val suppressLocal = muteEarpiece()
