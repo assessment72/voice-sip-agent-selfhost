@@ -30,13 +30,13 @@ class AudioLevelMeterTest {
 
     @Test fun captureIsDeadOnlyAfterThreeSecondsOfExactDigitalZero() {
         val meter = AudioLevelMeter()
-        repeat(AudioLevelMeter.DEAD_CAPTURE_FRAMES - 1) { meter.add(ShortArray(160)) }
+        repeat(AudioLevelMeter.DEAD_CAPTURE_FRAMES.toInt() - 1) { meter.add(ShortArray(160)) }
         assertFalse(meter.isCaptureDead())
         meter.add(ShortArray(160))
         assertTrue(meter.isCaptureDead())
 
         val withNoise = AudioLevelMeter()
-        repeat(AudioLevelMeter.DEAD_CAPTURE_FRAMES) { withNoise.add(ShortArray(160) { if (it == 0) 1 else 0 }) }
+        repeat(AudioLevelMeter.DEAD_CAPTURE_FRAMES.toInt()) { withNoise.add(ShortArray(160) { if (it == 0) 1 else 0 }) }
         assertFalse(withNoise.isCaptureDead())
     }
 
