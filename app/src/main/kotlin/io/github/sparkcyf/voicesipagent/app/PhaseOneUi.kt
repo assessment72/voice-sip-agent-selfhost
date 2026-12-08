@@ -1,6 +1,25 @@
 package io.github.sparkcyf.voicesipagent.app
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
@@ -61,35 +80,198 @@ private fun navPageLabel(page: PhaseOnePage): String = when (page) {
     PhaseOnePage.DETAIL -> ""
 }
 
+/** Title shown in the top bar. Customer detail is contextual, so it has no drawer entry of its own. */
+internal fun phaseOnePageTitle(page: PhaseOnePage): String =
+    if (page == PhaseOnePage.DETAIL) navLabel("Клиент", "Customer", "تفاصيل العميل") else navPageLabel(page)
+
+private fun navPageIcon(page: PhaseOnePage): ImageVector = when (page) {
+    PhaseOnePage.HOME -> Icons.Filled.Home
+    PhaseOnePage.CUSTOMERS -> Icons.Filled.People
+    PhaseOnePage.DETAIL -> Icons.Filled.Person
+    PhaseOnePage.DUPLICATES -> Icons.Filled.ContentCopy
+    PhaseOnePage.CALLS -> Icons.Filled.Call
+    PhaseOnePage.GEMINI -> Icons.Filled.AutoAwesome
+    PhaseOnePage.SCHEDULES -> Icons.Filled.CalendarMonth
+    PhaseOnePage.FOLLOWUPS -> Icons.Filled.Notifications
+    PhaseOnePage.MESSAGES -> Icons.Filled.Sms
+    PhaseOnePage.CAMPAIGNS -> Icons.Filled.Campaign
+    PhaseOnePage.SALES -> Icons.Filled.BusinessCenter
+    PhaseOnePage.QUOTES -> Icons.Filled.Receipt
+    PhaseOnePage.TELEGRAM -> Icons.AutoMirrored.Filled.Send
+    PhaseOnePage.REPORTS -> Icons.Filled.Assessment
+    PhaseOnePage.BACKUP -> Icons.Filled.Backup
+    PhaseOnePage.DIAGNOSTICS -> Icons.Filled.Build
+    PhaseOnePage.CONSENT -> Icons.Filled.CheckCircle
+    PhaseOnePage.OUTREACH -> Icons.Filled.Forum
+    PhaseOnePage.SETTINGS -> Icons.Filled.Settings
+}
+
+/** Sub-pages of Settings, shown Telegram-style as a list of rows that each open one page. */
+internal enum class SettingsGroup { HOME, GATEWAY, SIP, AI, INTEGRATIONS, WHATSAPP, VOICEMAIL, ADVANCED, HELP }
+
+internal fun settingsGroupTitle(g: SettingsGroup): String = when (g) {
+    SettingsGroup.HOME -> navLabel("Настройки", "Settings", "الإعدادات")
+    SettingsGroup.GATEWAY -> navLabel("Шлюз и работа", "Gateway & operation", "البوابة والتشغيل")
+    SettingsGroup.SIP -> navLabel("SIP и сеть", "SIP & network", "SIP والشبكة")
+    SettingsGroup.AI -> navLabel("Gemini и Telegram", "Gemini & Telegram", "Gemini وTelegram")
+    SettingsGroup.INTEGRATIONS -> navLabel("Данные и интеграции", "Data & integrations", "البيانات والتكامل")
+    SettingsGroup.WHATSAPP -> "WhatsApp"
+    SettingsGroup.VOICEMAIL -> navLabel("Голосовая почта", "Voicemail", "البريد الصوتي")
+    SettingsGroup.ADVANCED -> navLabel("Журнал и расширенные", "Log & advanced", "السجل والمتقدم")
+    SettingsGroup.HELP -> navLabel("Помощь", "Help", "المساعدة")
+}
+
+private fun settingsGroupSubtitle(g: SettingsGroup): String = when (g) {
+    SettingsGroup.GATEWAY -> navLabel("Перехват, фон, состояние", "Takeover, background, health", "التحويل والخلفية والحالة")
+    SettingsGroup.SIP -> navLabel("Регистратор, АТС, аудио", "Registrar, PBX, audio", "المسجّل والمقسم والصوت")
+    SettingsGroup.AI -> navLabel("Модель, голос, бот", "Model, voice, bot", "النموذج والصوت والبوت")
+    SettingsGroup.INTEGRATIONS -> navLabel("База, Sheets, рассылки, API", "Database, Sheets, outreach, API", "القاعدة وSheets والتواصل وAPI")
+    SettingsGroup.WHATSAPP -> navLabel("Мост уведомлений и правила", "Notification bridge and rules", "جسر الإشعارات والقواعد")
+    SettingsGroup.VOICEMAIL -> navLabel("Приветствие и сообщения", "Greeting and messages", "التحية والرسائل")
+    SettingsGroup.ADVANCED -> navLabel("Логи и диагностика", "Logs and diagnostics", "السجلات والتشخيص")
+    SettingsGroup.HELP -> navLabel("Вопросы и поддержка", "FAQ and support", "الأسئلة الشائعة والدعم")
+    SettingsGroup.HOME -> ""
+}
+
+private fun settingsGroupIcon(g: SettingsGroup): ImageVector = when (g) {
+    SettingsGroup.GATEWAY -> Icons.Filled.PowerSettingsNew
+    SettingsGroup.SIP -> Icons.Filled.Router
+    SettingsGroup.AI -> Icons.Filled.AutoAwesome
+    SettingsGroup.INTEGRATIONS -> Icons.Filled.Share
+    SettingsGroup.WHATSAPP -> Icons.Filled.Forum
+    SettingsGroup.VOICEMAIL -> Icons.Filled.Voicemail
+    SettingsGroup.ADVANCED -> Icons.Filled.Build
+    SettingsGroup.HELP -> Icons.Filled.Info
+    SettingsGroup.HOME -> Icons.Filled.Settings
+}
+
+private val SETTINGS_ROW_COLORS = listOf(
+    Color(0xFF549CDD), Color(0xFF76C84D), Color(0xFF8E85EE), Color(0xFFF28C48),
+    Color(0xFF5FBED5), Color(0xFFE56555), Color(0xFFD669A3), Color(0xFF7C7794),
+)
+
+internal val SETTINGS_GROUPS_IN_ORDER = listOf(
+    SettingsGroup.GATEWAY, SettingsGroup.SIP, SettingsGroup.AI, SettingsGroup.INTEGRATIONS,
+    SettingsGroup.WHATSAPP, SettingsGroup.VOICEMAIL, SettingsGroup.ADVANCED, SettingsGroup.HELP,
+)
+
+/** Telegram-style settings home: profile card, then one grouped list of icon rows. */
 @Composable
-internal fun PhaseOneNavigation(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PHASE_ONE_NAVIGATION_GROUPS.forEachIndexed { index, group ->
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    navGroupLabel(index),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    group.forEach { destination ->
-                        FilterChip(
-                            selected = destination == page,
-                            onClick = { onPage(destination) },
-                            label = { Text(navPageLabel(destination), maxLines = 1) },
-                            shape = RoundedCornerShape(50),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                        )
+internal fun SettingsHome(onOpen: (SettingsGroup) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Card(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                VoicxAvatar("Voicx", 64.dp)
+                Column {
+                    Text("Voicx", style = MaterialTheme.typography.titleLarge)
+                    Text("Voice SIP Agent", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column {
+                SETTINGS_GROUPS_IN_ORDER.forEachIndexed { index, group ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpen(group) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(SETTINGS_ROW_COLORS[index % SETTINGS_ROW_COLORS.size]),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(settingsGroupIcon(group), contentDescription = null, tint = Color.White) }
+                        Column(Modifier.weight(1f)) {
+                            Text(settingsGroupTitle(group), style = MaterialTheme.typography.titleMedium)
+                            Text(settingsGroupSubtitle(group), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
+                    }
+                    if (index < SETTINGS_GROUPS_IN_ORDER.lastIndex) HorizontalDivider(Modifier.padding(start = 68.dp))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Drawer groups in Telegram order: the same [PHASE_ONE_NAVIGATION_GROUPS] destinations (each exactly once),
+ * with Settings moved to the end of the list the way Telegram keeps it last.
+ */
+internal fun phaseOneDrawerGroups(): List<List<PhaseOnePage>> =
+    PHASE_ONE_NAVIGATION_GROUPS
+        .map { group -> group.filter { it != PhaseOnePage.SETTINGS } }
+        .filter { it.isNotEmpty() } + listOf(listOf(PhaseOnePage.SETTINGS))
+
+/** Telegram-style top bar: menu button on top-level pages, back arrow on contextual pages (customer detail, settings sub-pages). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PhaseOneTopBar(page: PhaseOnePage, titleOverride: String?, showBack: Boolean, onMenu: () -> Unit, onBack: () -> Unit) {
+    TopAppBar(
+        title = { Text(titleOverride ?: phaseOnePageTitle(page), maxLines = 1) },
+        navigationIcon = {
+            if (showBack) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = navLabel("Назад", "Back", "رجوع"))
+                }
+            } else {
+                IconButton(onClick = onMenu) {
+                    Icon(Icons.Filled.Menu, contentDescription = navLabel("Меню", "Menu", "القائمة"))
+                }
+            }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            titleContentColor = MaterialTheme.colorScheme.onPrimary,
+            navigationIconContentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+    )
+}
+
+/** Telegram-style side menu: profile header, grouped icon rows separated by dividers, Settings last. */
+@Composable
+internal fun PhaseOneDrawerSheet(
+    page: PhaseOnePage,
+    onPage: (PhaseOnePage) -> Unit,
+    languageRow: @Composable () -> Unit,
+) {
+    ModalDrawerSheet {
+        Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState())) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Brush.linearGradient(listOf(VoicxColors.VioletDeep, VoicxColors.Violet, VoicxColors.Rose)))
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        Modifier.size(64.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.2f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("V", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Column {
+                        Text("Voicx", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text("Voice SIP Agent", color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
                     }
                 }
             }
+            val groups = phaseOneDrawerGroups()
+            groups.forEachIndexed { index, group ->
+                if (index > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                group.forEach { destination ->
+                    NavigationDrawerItem(
+                        label = { Text(navPageLabel(destination), maxLines = 1) },
+                        icon = { Icon(navPageIcon(destination), contentDescription = null) },
+                        selected = destination == page,
+                        onClick = { onPage(destination) },
+                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                    )
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { languageRow() }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -143,55 +325,92 @@ private fun DashboardPage(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        val allReady = health.takeover && health.sip.ready && health.audioReady
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(
+                    Brush.linearGradient(
+                        if (allReady) listOf(Color(0xFF167A4F), Color(0xFF2FB67A))
+                        else listOf(VoicxColors.VioletDeep, VoicxColors.Violet, VoicxColors.Rose),
+                    ),
+                )
+                .padding(18.dp),
         ) {
-            Text("مركز العمليات", style = MaterialTheme.typography.headlineSmall)
-            OutlinedButton(onClick = { refresh++ }, enabled = !loading) { Text("تحديث") }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Metric("العملاء", if (loading && count == 0L) "…" else count.toString(), Modifier.weight(1f))
-            Metric("SIP", if (health.sip.ready) "جاهز" else "غير جاهز", Modifier.weight(1f))
-        }
-
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text("حالة النظام", style = MaterialTheme.typography.titleMedium)
-                DashboardStatusLine("البوابة", if (health.takeover) "مفعّلة" else "متوقفة", health.takeover)
-                DashboardStatusLine("SIP", if (health.sip.ready) "جاهز" else "غير جاهز", health.sip.ready)
-                DashboardStatusLine("الصوت", if (health.audioReady) "جاهز" else "يحتاج مراجعة", health.audioReady)
-                Text(health.calls.summary, style = MaterialTheme.typography.bodyMedium)
-                Text(health.readinessDetail, style = MaterialTheme.typography.bodySmall)
-                if (health.privilegedDetail.isNotBlank()) {
-                    Text(health.privilegedDetail, style = MaterialTheme.typography.bodySmall)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            navLabel("Центр операций", "Operations center", "مركز العمليات"),
+                            color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (allReady) navLabel("Все системы работают", "All systems running", "كل الأنظمة تعمل")
+                            else navLabel("Часть систем требует внимания", "Some systems need attention", "بعض الأنظمة تحتاج مراجعة"),
+                            color = Color.White.copy(alpha = 0.88f), fontSize = 14.sp,
+                        )
+                    }
+                    TextButton(
+                        onClick = { refresh++ },
+                        enabled = !loading,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = Color.White,
+                            disabledContentColor = Color.White.copy(alpha = 0.5f),
+                        ),
+                    ) { Text(navLabel("Обновить", "Refresh", "تحديث")) }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusPill(navLabel("Шлюз", "Gateway", "البوابة"), health.takeover)
+                    StatusPill("SIP", health.sip.ready)
+                    StatusPill(navLabel("Звук", "Audio", "الصوت"), health.audioReady)
                 }
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("اختصارات سريعة", style = MaterialTheme.typography.titleMedium)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Button(onClick = { onNavigate(PhaseOnePage.CUSTOMERS) }) { Text("العملاء") }
-                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.CALLS) }) { Text("المكالمات") }
-                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.GEMINI) }) { Text("Gemini") }
-                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.SCHEDULES) }) { Text("المواعيد") }
-                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.FOLLOWUPS) }) { Text("المتابعات") }
-                    OutlinedButton(onClick = { onNavigate(PhaseOnePage.REPORTS) }) { Text("التقارير") }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Metric(navLabel("Клиенты", "Customers", "العملاء"), if (loading && count == 0L) "…" else count.toString(), Modifier.weight(1f), navPageIcon(PhaseOnePage.CUSTOMERS))
+            Metric("SIP", if (health.sip.ready) navLabel("Готов", "Ready", "جاهز") else navLabel("Не готов", "Not ready", "غير جاهز"), Modifier.weight(1f), Icons.Filled.Router)
+        }
+
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(navLabel("Состояние системы", "System status", "حالة النظام"), style = MaterialTheme.typography.titleMedium)
+                DashboardStatusLine(navLabel("Шлюз", "Gateway", "البوابة"), if (health.takeover) navLabel("Включён", "On", "مفعّلة") else navLabel("Выключен", "Off", "متوقفة"), health.takeover)
+                DashboardStatusLine("SIP", if (health.sip.ready) navLabel("Готов", "Ready", "جاهز") else navLabel("Не готов", "Not ready", "غير جاهز"), health.sip.ready)
+                DashboardStatusLine(navLabel("Звук", "Audio", "الصوت"), if (health.audioReady) navLabel("Готов", "Ready", "جاهز") else navLabel("Проверить", "Needs review", "يحتاج مراجعة"), health.audioReady)
+                Text(health.calls.summary, style = MaterialTheme.typography.bodyMedium)
+                Text(health.readinessDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (health.privilegedDetail.isNotBlank()) {
+                    Text(health.privilegedDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+        }
+
+        Text(navLabel("Быстрые действия", "Quick actions", "اختصارات سريعة"), style = MaterialTheme.typography.titleMedium)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            listOf(
+                PhaseOnePage.CUSTOMERS, PhaseOnePage.CALLS, PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES,
+                PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES, PhaseOnePage.SALES, PhaseOnePage.REPORTS,
+            ).forEach { destination ->
+                ShortcutTile(navPageIcon(destination), navPageLabel(destination)) { onNavigate(destination) }
             }
         }
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("أحدث العملاء", style = MaterialTheme.typography.titleMedium)
+            Text(navLabel("Недавние клиенты", "Recent customers", "أحدث العملاء"), style = MaterialTheme.typography.titleMedium)
             Text("${recent.size} من ${count}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (loading && recent.isEmpty()) {
@@ -226,11 +445,90 @@ private fun DashboardStatusLine(label: String, value: String, ready: Boolean) {
 }
 
 @Composable
-private fun Metric(label: String, value: String, modifier: Modifier) {
-    Card(modifier) { Column(Modifier.padding(14.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
-        Text(value, style = MaterialTheme.typography.titleLarge)
-    } }
+private fun Metric(label: String, value: String, modifier: Modifier, icon: ImageVector? = null) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (icon != null) {
+                Box(
+                    Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+            }
+            Column {
+                Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(value, style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(label: String, ok: Boolean) {
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.2f)).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.size(9.dp).clip(CircleShape).background(if (ok) Color(0xFFB9F6CA) else Color(0xFFFFCDD2)))
+        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ShortcutTile(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .width(98.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(46.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private val AvatarColors = listOf(
+    Color(0xFFE56555), Color(0xFFF28C48), Color(0xFF8E85EE), Color(0xFF76C84D),
+    Color(0xFF5FBED5), Color(0xFF549CDD), Color(0xFFD669A3),
+)
+
+/** Telegram-style round avatar with initials on a colour picked deterministically from the name. */
+@Composable
+internal fun VoicxAvatar(name: String, size: Dp = 46.dp) {
+    val initials = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2)
+        .joinToString("") { it.first().uppercaseChar().toString() }.ifEmpty { "?" }
+    val color = AvatarColors[(name.hashCode() and 0x7fffffff) % AvatarColors.size]
+    Box(
+        Modifier.size(size).clip(CircleShape).background(Brush.verticalGradient(listOf(color.copy(alpha = 0.85f), color))),
+        contentAlignment = Alignment.Center,
+    ) { Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.38f).sp) }
+}
+
+internal val PHASE_ONE_BOTTOM_TABS = listOf(
+    PhaseOnePage.HOME, PhaseOnePage.CUSTOMERS, PhaseOnePage.CALLS, PhaseOnePage.MESSAGES, PhaseOnePage.SETTINGS,
+)
+
+/** Telegram-style bottom tab bar for the five most used destinations. */
+@Composable
+internal fun PhaseOneBottomBar(page: PhaseOnePage, onPage: (PhaseOnePage) -> Unit) {
+    NavigationBar {
+        PHASE_ONE_BOTTOM_TABS.forEach { destination ->
+            NavigationBarItem(
+                selected = destination == page,
+                onClick = { onPage(destination) },
+                icon = { Icon(navPageIcon(destination), contentDescription = null) },
+                label = { Text(navPageLabel(destination), maxLines = 1, fontSize = 11.sp) },
+                alwaysShowLabel = true,
+            )
+        }
+    }
 }
 
 @Composable
@@ -298,14 +596,27 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
 
 @Composable
 private fun CustomerCard(c: VoicxCustomer, onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(c.name.ifBlank { "عميل دون اسم" }, style = MaterialTheme.typography.titleMedium)
-                Text(c.company.ifBlank { c.role }, style = MaterialTheme.typography.bodySmall)
-                Text(c.phone)
+    Card(
+        Modifier.fillMaxWidth().clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            VoicxAvatar(c.name.ifBlank { c.phone })
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(c.name.ifBlank { "عميل دون اسم" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val subtitle = c.company.ifBlank { c.role }
+                if (subtitle.isNotBlank()) {
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (c.phone.isNotBlank()) {
+                    Text(c.phone, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                }
             }
-            Text("التفاصيل ›", color = MaterialTheme.colorScheme.primary)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
         }
     }
 }

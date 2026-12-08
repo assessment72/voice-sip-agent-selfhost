@@ -34,7 +34,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -93,13 +96,14 @@ class MainActivity : DialerRoleActivity() {
         setContent {
             VoicxTheme {
                 val message by roleMessage.collectAsState()
-                Scaffold { pad -> Screen(runtime, Modifier.padding(pad), ::requestDialer, ::switchDialer,
-                    ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message) }
+                Screen(runtime, Modifier, ::requestDialer, ::switchDialer,
+                    ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message)
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> Unit, switchDialer: () -> Unit,
     chooseDialer: () -> Unit, cancelDialer: () -> Unit, setTakeover: (Boolean) -> Unit, roleMessage: String) {
@@ -108,31 +112,77 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
     val cur by rt.settingsFlow.collectAsState()
     var phasePage by remember { mutableStateOf(PhaseOnePage.HOME) }
     var selectedCustomerId by remember { mutableStateOf<String?>(null) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val pageScroll = rememberScrollState()
+    var settingsGroup by remember { mutableStateOf(SettingsGroup.HOME) }
+    val inSettingsSub = phasePage == PhaseOnePage.SETTINGS && settingsGroup != SettingsGroup.HOME
+    // Back order (the last registered enabled handler wins): close the menu, then customer detail -> customers,
+    // then any other page -> home, then the system default (leave the app), like Telegram.
+    BackHandler(enabled = phasePage != PhaseOnePage.HOME && phasePage != PhaseOnePage.DETAIL) {
+        phasePage = PhaseOnePage.HOME
+    }
     BackHandler(enabled = phasePage == PhaseOnePage.DETAIL) {
         selectedCustomerId = null
         phasePage = PhaseOnePage.CUSTOMERS
     }
+    BackHandler(enabled = inSettingsSub) { settingsGroup = SettingsGroup.HOME }
+    BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
+    LaunchedEffect(phasePage, settingsGroup) { pageScroll.scrollTo(0) }
+    val goTo: (PhaseOnePage) -> Unit = {
+        if (it != PhaseOnePage.DETAIL) selectedCustomerId = null
+        settingsGroup = SettingsGroup.HOME
+        phasePage = it
+    }
     currentUiLang = UiLang.of(cur.uiLanguage)
     CompositionLocalProvider(LocalLayoutDirection provides if (currentUiLang == UiLang.AR) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        // Swipe only closes an open menu; opening is via the menu button so sliders and horizontal lists keep their gestures.
+        gesturesEnabled = drawerState.isOpen,
+        drawerContent = {
+            PhaseOneDrawerSheet(
+                page = phasePage,
+                onPage = {
+                    goTo(it)
+                    scope.launch { drawerState.close() }
+                },
+                languageRow = {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(when (currentUiLang) { UiLang.RU -> "Язык"; UiLang.EN -> "Language"; UiLang.AR -> "اللغة" }, style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val lang = UiLang.of(cur.uiLanguage)
+                            TextButton(onClick = { rt.setUiLanguage("ru") }, enabled = lang != UiLang.RU) { Text("РУ") }
+                            TextButton(onClick = { rt.setUiLanguage("en") }, enabled = lang != UiLang.EN) { Text("EN") }
+                            TextButton(onClick = { rt.setUiLanguage("ar") }, enabled = lang != UiLang.AR) { Text("ع") }
+                            InfoButton("language")
+                        }
+                    }
+                },
+            )
+        },
+    ) {
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            PhaseOneTopBar(
+                page = phasePage,
+                titleOverride = if (inSettingsSub) settingsGroupTitle(settingsGroup) else null,
+                showBack = phasePage == PhaseOnePage.DETAIL || inSettingsSub,
+                onMenu = { scope.launch { drawerState.open() } },
+                onBack = {
+                    if (inSettingsSub) settingsGroup = SettingsGroup.HOME
+                    else { selectedCustomerId = null; phasePage = PhaseOnePage.CUSTOMERS }
+                },
+            )
+        },
+        bottomBar = { if (phasePage != PhaseOnePage.DETAIL) PhaseOneBottomBar(phasePage, goTo) },
+    ) { pad ->
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.padding(pad).fillMaxSize().verticalScroll(pageScroll).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        VoicxBanner("Voicx", "Voice SIP Agent")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(when (currentUiLang) { UiLang.RU -> "Язык"; UiLang.EN -> "Language"; UiLang.AR -> "اللغة" }, style = MaterialTheme.typography.titleMedium)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val lang = UiLang.of(cur.uiLanguage)
-                TextButton(onClick = { rt.setUiLanguage("ru") }, enabled = lang != UiLang.RU) { Text("РУ") }
-                TextButton(onClick = { rt.setUiLanguage("en") }, enabled = lang != UiLang.EN) { Text("EN") }
-                TextButton(onClick = { rt.setUiLanguage("ar") }, enabled = lang != UiLang.AR) { Text("ع") }
-                InfoButton("language")
-            }
-        }
-        PhaseOneNavigation(phasePage) {
-            if (it != PhaseOnePage.DETAIL) selectedCustomerId = null
-            phasePage = it
-        }
+        if (phasePage == PhaseOnePage.HOME) VoicxBanner("Voicx", "Voice SIP Agent")
         if (phasePage != PhaseOnePage.SETTINGS) {
             PhaseOneContent(
                 rt = rt,
@@ -146,6 +196,11 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                 },
             )
         } else {
+        if (settingsGroup == SettingsGroup.HOME) {
+            SettingsHome { settingsGroup = it }
+        }
+        val sg = settingsGroup
+        if (sg == SettingsGroup.GATEWAY) {
         Section(t("Перехват", "Takeover"), info = "takeover") {
             Toggle(t("Перехватывать звонки", "Take over calls"), cur.takeover, setTakeover) {
                 when {
@@ -218,9 +273,11 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
             Text(h.calls.summary)
             Text(h.session ?: t("Нет активной сессии", "No active session"))
         }
-        SettingsSection(rt)
-        WhatsAppSettingsSection(rt)
-        VoicemailSettingsSection(rt)
+        }
+        SettingsSection(rt, sg)
+        if (sg == SettingsGroup.WHATSAPP) WhatsAppSettingsSection(rt)
+        if (sg == SettingsGroup.VOICEMAIL) VoicemailSettingsSection(rt)
+        if (sg == SettingsGroup.ADVANCED) {
         Section(t("سجل تشغيل التطبيق", "Application log")) {
             val context = LocalContext.current
             val logText = log.joinToString("\n")
@@ -295,9 +352,14 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                     "Audio access and frame counters do not verify remote delivery. Verify both directions on this device."))
             }
         }
-        FaqSection()
-        DonateFooter()
         }
+        if (sg == SettingsGroup.HELP) {
+            FaqSection()
+            DonateFooter()
+        }
+        }
+    }
+    }
     }
     }
 }
@@ -474,7 +536,7 @@ private fun FaqSection() {
 }
 
 @Composable
-private fun SettingsSection(rt: GatewayRuntime) {
+private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
     // Re-seed the form whenever settings change elsewhere (e.g. adb provisioning).
     val cur by rt.settingsFlow.collectAsState()
     var serverMode by remember(cur) { mutableStateOf(cur.serverMode) }
@@ -656,7 +718,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
         }.onFailure { firebaseResult = "فشل استيراد google-services.json دون كشف محتواه." }
     }
 
-    Section(t("قاعدة البيانات المحلية", "Local database")) {
+    GroupSection(group, SettingsGroup.INTEGRATIONS, t("قاعدة البيانات المحلية", "Local database")) {
         Text(t("يستخدم التطبيق SQLite داخل الهاتف. لا يحتاج Firebase أو إنترنت، ويقرأ التطبيق والبوت البيانات نفسها من هذا الجهاز.", "The app uses SQLite on this phone. It does not need Firebase or internet; the app and bot share the same local data."), style = MaterialTheme.typography.bodySmall)
         Button(onClick = { rt.testLocalDatabase { firebaseResult = it } }) { Text(t("اختبار قاعدة البيانات", "Test local database")) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -675,7 +737,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
         Button(onClick = { rt.updateSmsApiKey(smsApiKey) }) { Text(t("حفظ مفتاح SMS", "Save SMS key")) }
     }
 
-    Section(t("تسجيل أوامر Google Sheets", "Google Sheets command logging")) {
+    GroupSection(group, SettingsGroup.INTEGRATIONS, t("تسجيل أوامر Google Sheets", "Google Sheets command logging")) {
         Text(t("يسجل أمر /status فقط في ورقة CommandEvents.", "Only /status is logged to the CommandEvents sheet."), style = MaterialTheme.typography.bodySmall)
         Field("Spreadsheet ID", googleSheetsId) { googleSheetsId = it.trim() }
         Text(if (cur.googleSheetsAccessToken.isBlank()) t("غير متصل", "Not connected") else t("متصل ومفعل", "Connected and enabled"), style = MaterialTheme.typography.bodySmall)
@@ -686,7 +748,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
         if (googleSheetsResult.isNotBlank()) Text(googleSheetsResult, style = MaterialTheme.typography.bodySmall)
     }
 
-    Section(t("تواصل العملاء", "Customer outreach")) {
+    GroupSection(group, SettingsGroup.INTEGRATIONS, t("تواصل العملاء", "Customer outreach")) {
         Text(t(
             "إعداد Gmail عبر Manus وWhatsApp. حقول المفاتيح سرية ولا تُعرض بعد حفظها. اختبارات الاتصال لا ترسل رسائل للعملاء.",
             "Configure Gmail through Manus and WhatsApp. Secret fields stay hidden after saving. Connection tests do not send customer messages."
@@ -819,7 +881,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
         }
     }
 
-    Section(t("Voicx Control API", "Voicx Control API")) {
+    GroupSection(group, SettingsGroup.INTEGRATIONS, t("Voicx Control API", "Voicx Control API")) {
         Text(t("Необязательное подключение к частному центру управления. Требуется HTTPS через VPN или TLS-прокси. Настройки SIP не меняются.",
             "Optional connection to your private control bridge. HTTPS via VPN or TLS proxy is required. SIP settings are not changed."),
             style = MaterialTheme.typography.bodySmall)
@@ -838,7 +900,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
         }
     }
 
-    Section(t("التحكم المباشر عبر Telegram", "Direct Telegram control")) {
+    GroupSection(group, SettingsGroup.AI, t("التحكم المباشر عبر Telegram", "Direct Telegram control")) {
         Text(t(
             "يرتبط هذا الهاتف مباشرة ببوت تيليجرام. أدخل رمز البوت ومعرّف حسابك الرقمي؛ لا يحتاج Termux أو خادماً وسيطاً. لا تشارك رمز البوت مع أحد.",
             "This phone connects directly to your Telegram bot. Enter the bot token and your numeric Telegram user ID. No Termux or relay server is used. Never share the bot token."
@@ -939,7 +1001,7 @@ private fun SettingsSection(rt: GatewayRuntime) {
         }
     }
 
-    Section(t("Настройки", "Settings")) {
+    GroupSection(group, SettingsGroup.SIP, t("Настройки", "Settings")) {
         // Core mode: this phone is its own SIP server, or it registers to an external PBX.
         Toggle(t("Режим «устройство в себе» (встроенный SIP-сервер)", "Device-in-itself mode (built-in SIP server)"), serverMode, { serverMode = it }, info = "server_mode") {
             if (serverMode) t("Этот телефон сам — SIP-сервер; софтфон (baresip) регистрируется прямо на него. Внешний сервер не нужен, поля PBX ниже необязательны.",
@@ -1067,6 +1129,12 @@ private fun Field(label: String, value: String, type: KeyboardType = KeyboardTyp
         )
         if (info != null) InfoButton(info)
     }
+}
+
+/** Renders [Section] only while the Settings sub-page [current] is the [target] one. */
+@Composable
+private fun GroupSection(current: SettingsGroup, target: SettingsGroup, title: String, info: String? = null, content: @Composable () -> Unit) {
+    if (current == target) Section(title, info, content)
 }
 
 @Composable
