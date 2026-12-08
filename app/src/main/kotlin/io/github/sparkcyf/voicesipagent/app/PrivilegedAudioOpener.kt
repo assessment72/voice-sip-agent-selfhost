@@ -8,7 +8,7 @@ import io.github.sparkcyf.voicesipagent.telephony.CallAudioOpener
 import io.github.sparkcyf.voicesipagent.voice.PcmFormat
 
 /** Glue: the telephony layer's audio source, backed by the Shizuku shell service. */
-class PrivilegedAudioOpener(
+class PrivilegedAudioOpener internal constructor(
     private val shizuku: ShizukuConnector,
     private val method: () -> Int,
     private val muteEarpiece: () -> Boolean,
