@@ -42,8 +42,21 @@ internal class CallAudioTap(
     private var downThread: Thread? = null
     private var upThread: Thread? = null
     private var modeThread: Thread? = null
+    private val uplinkLimiter = PcmPeakLimiter()
     private val audioManager by lazy { ShellEnv.audioManager(ctx) }
     private var backendFailures = ""
+    private val rawProbeLimitSamples = rate.toLong() * 10L
+    private var rawProbeSamples = 0L
+    private var rawProbeNonZeroSamples = 0L
+    private var rawProbeZeroSamples = 0L
+    private var rawProbeFirstBytes = ByteArray(0)
+    @Volatile private var lastReadResult = 0
+    @Volatile private var readCalls = 0L
+    @Volatile private var silentSinceMs: Long? = null
+    @Volatile private var silentAlertLogged = false
+    @Volatile private var limitedFrames = 0L
+    @Volatile private var clippedInputSamples = 0L
+    @Volatile private var upInputPeak = 0
     @Volatile private var finalPreferredDeviceType: Int? = null
     @Volatile private var finalRoutedDeviceType: Int? = null
 
@@ -74,6 +87,7 @@ internal class CallAudioTap(
             running = true
             record.startRecording()
             check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "record did not start at $rate Hz" }
+            silentSinceMs = SystemClock.elapsedRealtime()
             // Two frames of silence absorb scheduling jitter between the app and the track.
             check(track.write(ByteArray(frameBytes * 2), 0, frameBytes * 2, AudioTrack.WRITE_NON_BLOCKING) >= 0) {
                 "track prefill failed at $rate Hz"
@@ -85,6 +99,7 @@ internal class CallAudioTap(
             modeThread = Thread({
                 while (running) {
                     SystemClock.sleep(200)
+                    checkSilenceAlert()
                     if (running && !isCellularMode(audioManager.mode)) {
                         error = "cellular audio mode lost: ${audioManager.mode}"
                         close()
@@ -242,6 +257,8 @@ internal class CallAudioTap(
             val readRecovery = AudioReadRecovery()
             while (running) {
                 val n = record.read(buf, offset, frameBytes - offset, AudioRecord.READ_BLOCKING)
+                lastReadResult = n
+                readCalls++
                 when (readRecovery.classify(n, running)) {
                     AudioReadRecovery.Decision.RETRY_EMPTY -> {
                         // Some vendor implementations transiently return zero during call-route
@@ -264,9 +281,11 @@ internal class CallAudioTap(
                 if (offset < frameBytes) continue
                 offset = 0
                 val p = peak(buf)
+                measureRawProbe(buf)
                 if (p > downPeak) downPeak = p
                 if (p > VOICE_THRESHOLD) downVoiced++
                 if (p > windowDown) windowDown = p
+                updateSilenceWatch(p)
                 check(Os.write(local, buf, 0, frameBytes) == frameBytes) { "short downlink packet write" }
                 if (++downFrames % 250 == 0L) {
                     // Every 5 s: levels only, never audio content.
@@ -291,13 +310,25 @@ internal class CallAudioTap(
                 val n = Os.read(local, buf, 0, buf.size)
                 if (n <= 0) break // peer closed
                 check(n == frameBytes) { "uplink packet size $n, expected $frameBytes" }
-                val p = peak(buf, n)
+                val rawPeak = peak(buf, n)
+                if (rawPeak > upInputPeak) upInputPeak = rawPeak
+                val limited = uplinkLimiter.process(buf.copyOf(n))
+                if (rawPeak > PcmPeakLimiter.DEFAULT_CEILING) {
+                    limitedFrames++
+                    var i = 0
+                    while (i + 1 < n) {
+                        val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xff)).toShort().toInt()
+                        if (kotlin.math.abs(sample) > PcmPeakLimiter.DEFAULT_CEILING) clippedInputSamples++
+                        i += 2
+                    }
+                }
+                val p = peak(limited)
                 if (p > upPeak) upPeak = p
                 if (p > VOICE_THRESHOLD) upVoiced++
                 if (p > windowUp) windowUp = p
                 var off = 0
-                while (off < n && running) {
-                    val w = track.write(buf, off, n - off, AudioTrack.WRITE_BLOCKING)
+                while (off < limited.size && running) {
+                    val w = track.write(limited, off, limited.size - off, AudioTrack.WRITE_BLOCKING)
                     if (w <= 0) { error = "track write $w at $rate Hz"; running = false; break }
                     off += w
                 }
@@ -339,13 +370,66 @@ internal class CallAudioTap(
     fun stats(): String {
         val frameDelta = downFrames - upFrames
         val deltaPercent = if (downFrames == 0L) 0.0 else kotlin.math.abs(frameDelta) * 100.0 / downFrames
+        val capture = if (::record.isInitialized) runCatching {
+            AudioCapabilities.runtimeCaptureDetails(ctx, record, audioManager)
+        }.getOrDefault("captureDiagnostics=failed") else "captureDiagnostics=unavailable"
         return "method=$usedMethod rate=$rate frameBytes=$frameBytes down=$downFrames up=$upFrames " +
         "frameDelta=$frameDelta(${String.format(java.util.Locale.US, "%.2f", deltaPercent)}% of downlink) " +
-        "downPeak=$downPeak(${peakDbfs(downPeak)}dBFS) upPeak=$upPeak(${peakDbfs(upPeak)}dBFS) " +
+        "downPeak=$downPeak(${peakDbfs(downPeak)}dBFS) upPeak=$upPeak(${peakDbfs(upPeak)}dBFS) rawUpPeak=$upInputPeak " +
         "downVoiced=$downVoiced upVoiced=$upVoiced" +
+        " readCalls=$readCalls lastReadBytes=$lastReadResult rawProbeSamples=$rawProbeSamples " +
+        "rawProbeNonZero=$rawProbeNonZeroSamples rawProbeZero=$rawProbeZeroSamples " +
+        "rawFirst320Hex=${rawProbeFirstBytes.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }} " +
+        "limitedFrames=$limitedFrames clippedInputSamples=$clippedInputSamples capture={$capture}" +
         " backendFailures=$backendFailures preferred=${finalPreferredDeviceType ?: if (::track.isInitialized) runCatching { track.preferredDevice?.type }.getOrNull() else null}" +
         " routed=${finalRoutedDeviceType ?: if (::track.isInitialized) runCatching { track.routedDevice?.type }.getOrNull() else null}" +
         (error?.let { " error=$it" } ?: "")
+    }
+
+    /** Counts raw AudioRecord samples for the first ten seconds and keeps only the requested first 320 bytes. */
+    @Synchronized
+    private fun measureRawProbe(frame: ByteArray) {
+        val remaining = (rawProbeLimitSamples - rawProbeSamples).coerceAtLeast(0L)
+            .coerceAtMost((frame.size / 2).toLong()).toInt()
+        val probeBytes = remaining * 2
+        if (probeBytes <= 0) return
+        if (rawProbeFirstBytes.size < 320) {
+            val copy = minOf(320 - rawProbeFirstBytes.size, probeBytes)
+            rawProbeFirstBytes += frame.copyOfRange(0, copy)
+        }
+        var i = 0
+        while (i < probeBytes) {
+            val sample = ((frame[i + 1].toInt() shl 8) or (frame[i].toInt() and 0xff)).toShort().toInt()
+            if (sample == 0) rawProbeZeroSamples++ else rawProbeNonZeroSamples++
+            i += 2
+        }
+        rawProbeSamples += remaining
+    }
+
+    private fun updateSilenceWatch(framePeak: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (framePeak > VOICE_THRESHOLD) {
+            silentSinceMs = now
+            silentAlertLogged = false
+        }
+        checkSilenceAlert()
+    }
+
+    /** Also called from the watchdog so a blocked AudioRecord.read() cannot suppress the alert. */
+    @Synchronized
+    private fun checkSilenceAlert() {
+        val since = silentSinceMs ?: SystemClock.elapsedRealtime().also { silentSinceMs = it }
+        val now = SystemClock.elapsedRealtime()
+        if (!silentAlertLogged && now - since >= SILENT_ALERT_AFTER_MS) {
+            silentAlertLogged = true
+            val capture = runCatching {
+                AudioCapabilities.runtimeCaptureDetails(ctx, record, audioManager)
+            }.getOrDefault("captureDiagnostics=failed")
+            Log.e(TAG, "AUDIO_DOWNLINK_SILENT device=${Build.MANUFACTURER}/${Build.MODEL} " +
+                "method=$usedMethod downFrames=$downFrames readCalls=$readCalls lastReadBytes=$lastReadResult " +
+                "downPeak=$downPeak downVoiced=$downVoiced rawProbeSamples=$rawProbeSamples " +
+                "rawProbeNonZero=$rawProbeNonZeroSamples rawProbeZero=$rawProbeZeroSamples $capture")
+        }
     }
 
     private fun peakDbfs(value: Int): String = String.format(java.util.Locale.US, "%.2f",
@@ -374,6 +458,7 @@ internal class CallAudioTap(
     companion object {
         private const val TAG = "VsaTap"
         private const val VOICE_THRESHOLD = 300
+        private const val SILENT_ALERT_AFTER_MS = 5_000L
         /** Hidden AudioAttributes.USAGE_CALL_ASSISTANT, as used by getCallUplinkInjectionAudioTrack. */
         private const val USAGE_CALL_ASSISTANT = 17
     }
