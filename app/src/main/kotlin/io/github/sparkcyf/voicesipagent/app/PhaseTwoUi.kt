@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,9 +39,10 @@ import java.util.Calendar
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Date and time are selected in the device's local time zone; stored as epoch milliseconds. */
-private fun choosePhaseTwoDateTime(context: Context, onSelected: (Long) -> Unit) {
+internal fun choosePhaseTwoDateTime(context: Context, onSelected: (Long) -> Unit) {
     val now = Calendar.getInstance()
     DatePickerDialog(context, { _, year, month, day ->
         val chosen = Calendar.getInstance().apply {
@@ -56,7 +58,7 @@ private fun choosePhaseTwoDateTime(context: Context, onSelected: (Long) -> Unit)
     }, now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH)).show()
 }
 
-private fun phaseTwoDateLabel(value: Long?): String =
+internal fun phaseTwoDateLabel(value: Long?): String =
     value?.takeIf { it > 0L }?.let { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it)) }
         ?: "لم يُحدد موعد"
 
@@ -249,6 +251,20 @@ private fun FollowupsManagementPage(rt: GatewayRuntime) {
 private fun MessagesManagementPage(rt: GatewayRuntime) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var inboxRefresh by remember { mutableIntStateOf(0) }
+    var recentMessages by remember { mutableStateOf(emptyList<CustomerMessageEntry>()) }
+    var inboxLoading by remember { mutableStateOf(true) }
+    var inboxSearch by remember { mutableStateOf("") }
+    var inboxDirection by remember { mutableStateOf("all") }
+    var replyTarget by remember { mutableStateOf<CustomerMessageEntry?>(null) }
+    var replyDraft by remember { mutableStateOf("") }
+    var replyResult by remember { mutableStateOf("") }
+    var replying by remember { mutableStateOf(false) }
+    LaunchedEffect(rt, inboxRefresh) {
+        inboxLoading = true
+        recentMessages = withContext(Dispatchers.IO) { rt.localRecentMessages(200) }
+        inboxLoading = false
+    }
     var phone by remember { mutableStateOf("") }
     var customerId by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -258,7 +274,39 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
     var sequenceReport by remember { mutableStateOf("اضغط تحديث لعرض تسلسلات الرسائل.") }
     var cancelSmsId by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
+    val filteredMessages = recentMessages.filter { item ->
+        val matchesDirection = inboxDirection == "all" || item.direction == inboxDirection
+        val needle = inboxSearch.trim().lowercase()
+        val matchesSearch = needle.isBlank() || listOf(item.customerName, item.phone, item.body)
+            .any { it.lowercase().contains(needle) }
+        matchesDirection && matchesSearch
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PhaseTwoCard("صندوق الرسائل") {
+            Text("يعرض آخر رسائل SMS الواردة والصادرة المحفوظة على هذا الجهاز. الرد يمر عبر فحص موافقة العميل.", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(inboxSearch, { inboxSearch = it }, Modifier.fillMaxWidth(), label = { Text("بحث بالاسم أو الرقم أو النص") }, singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = inboxDirection == "all", onClick = { inboxDirection = "all" }, label = { Text("الكل") })
+                FilterChip(selected = inboxDirection == "inbound", onClick = { inboxDirection = "inbound" }, label = { Text("واردة") })
+                FilterChip(selected = inboxDirection == "outbound", onClick = { inboxDirection = "outbound" }, label = { Text("صادرة") })
+                OutlinedButton(onClick = { inboxRefresh++ }, enabled = !inboxLoading) { Text("تحديث") }
+            }
+            if (inboxLoading) Text("جارٍ تحميل الرسائل…")
+            else if (filteredMessages.isEmpty()) Text(if (recentMessages.isEmpty()) "لا توجد رسائل محفوظة بعد." else "لا توجد رسائل تطابق البحث.")
+            else filteredMessages.take(50).forEach { item ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("${item.customerName.ifBlank { "عميل غير محفوظ" }} · ${item.phone}", style = MaterialTheme.typography.titleSmall)
+                        Text("${if (item.direction == "inbound") "واردة" else "صادرة"} · ${item.channel.uppercase()} · ${item.timeLabel}", style = MaterialTheme.typography.bodySmall)
+                        Text(item.body)
+                        if (item.direction == "inbound" && item.channel == "sms" && item.phone.isNotBlank()) {
+                            TextButton(onClick = { replyTarget = item; replyDraft = ""; replyResult = "" }) { Text("رد عبر SMS") }
+                        }
+                    }
+                }
+            }
+            if (filteredMessages.size > 50) Text("تُعرض أحدث 50 رسالة من أصل ${filteredMessages.size} نتيجة.", style = MaterialTheme.typography.bodySmall)
+        }
         PhaseTwoCard("جدولة رسالة SMS") {
             CustomerPicker(rt) { customerId = it.id.orEmpty(); phone = it.phone }
             OutlinedTextField(customerId, { customerId = it }, Modifier.fillMaxWidth(), label = { Text("معرّف العميل") }, singleLine = true)
@@ -291,5 +339,36 @@ private fun MessagesManagementPage(rt: GatewayRuntime) {
             }) { Text("إلغاء موعد SMS") }
             Text("يتم حفظ المسودات أولاً ثم جدولة الرسالة الأولى. لا ترسل الصفحة رسالة فورية دون إجراء مجدول.", style = MaterialTheme.typography.bodySmall)
         }
+    }
+    replyTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!replying) replyTarget = null },
+            title = { Text("الرد على ${target.customerName.ifBlank { target.phone }}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("سيُرسل الرد فورًا عبر SMS. يمنع النظام الإرسال إذا كانت الموافقة غير موجودة أو ملغاة.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(replyDraft, { replyDraft = it.take(1000) }, label = { Text("نص الرد") }, minLines = 3)
+                    if (replyResult.isNotBlank()) Text(replyResult, color = if (replyResult == "SMS sent") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !replying && replyDraft.isNotBlank(), onClick = {
+                    replying = true
+                    replyResult = ""
+                    rt.sendSms(target.phone, replyDraft) { value ->
+                        scope.launch(Dispatchers.Main) {
+                            replying = false
+                            replyResult = value
+                            if (value == "SMS sent") {
+                                replyTarget = null
+                                replyDraft = ""
+                                inboxRefresh++
+                            }
+                        }
+                    }
+                }) { Text(if (replying) "جارٍ الإرسال…" else "إرسال الآن") }
+            },
+            dismissButton = { TextButton(enabled = !replying, onClick = { replyTarget = null }) { Text("إلغاء") } },
+        )
     }
 }

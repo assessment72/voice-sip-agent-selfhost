@@ -1576,6 +1576,8 @@ class GatewayRuntime private constructor(context: Context) {
     }
     fun localCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         runCatching { customers.listCustomerMessages(customerId, limit) }.getOrDefault(emptyList())
+    fun localRecentMessages(limit: Int = 100): List<CustomerMessageEntry> =
+        runCatching { customers.listRecentCustomerMessages(limit) }.getOrDefault(emptyList())
     fun localDatabaseSchedules(): String = runCatching {
         val calls = customers.listSchedules(10).joinToString("\n") { "اتصال | ${it.phone} | ${it.runAt} | ${it.status} | ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)}" }
         val sms = customers.listSmsSchedules(10).joinToString("\n") { "SMS | ${it.phone} | ${it.runAt} | ${it.status} | ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)}" }

@@ -398,6 +398,10 @@ data class CallHistoryEntry(
 )
 data class CustomerMessageEntry(
     val direction: String, val body: String, val time: Long,
+    val phone: String = "",
+    val customerId: String = "",
+    val customerName: String = "",
+    val channel: String = "sms",
 ) {
     val timeLabel: String get() = if (time > 0L) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)) else ""
 }
@@ -1415,6 +1419,23 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             .take(limit.coerceIn(1, 200))
             .map { d -> CustomerMessageEntry(d.text("direction"), d.text("body"),
                 maxOf(d.long("receivedAt"), d.long("sentAt"), d.long("createdAt"))) }
+
+    fun listRecentCustomerMessages(limit: Int = 100): List<CustomerMessageEntry> {
+        val customersById = query("customers").mapNotNull(::from).associateBy { it.id.orEmpty() }
+        return query("customer_messages")
+            .sortedByDescending { maxOf(it.long("receivedAt"), it.long("sentAt"), it.long("createdAt")) }
+            .take(limit.coerceIn(1, 500))
+            .map { d ->
+                val customer = customersById[d.text("customerId")]
+                CustomerMessageEntry(
+                    direction = d.text("direction"), body = d.text("body"),
+                    time = maxOf(d.long("receivedAt"), d.long("sentAt"), d.long("createdAt")),
+                    phone = d.text("phone").ifBlank { customer?.phone.orEmpty() },
+                    customerId = d.text("customerId"), customerName = customer?.name.orEmpty(),
+                    channel = d.text("channel").ifBlank { "sms" },
+                )
+            }
+    }
 
     /** Every displayable call and SMS appointment (not truncated to the oldest rows) for the appointments board. */
     internal fun scheduleBoardData(): Pair<List<CallSchedule>, List<SmsSchedule>> = Pair(

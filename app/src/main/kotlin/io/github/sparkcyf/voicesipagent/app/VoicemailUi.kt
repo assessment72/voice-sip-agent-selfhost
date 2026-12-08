@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,6 +36,7 @@ internal fun VoicemailSettingsSection(rt: GatewayRuntime) {
     var delay by remember(cur.voicemailAnswerDelaySeconds) { mutableStateOf(cur.voicemailAnswerDelaySeconds.toFloat()) }
     var result by remember { mutableStateOf("") }
     var refresh by remember { mutableStateOf(0) }
+    var pendingDelete by remember { mutableStateOf<java.io.File?>(null) }
     val messages = remember(refresh) { VoicemailStore.list(context) }
     DisposableEffect(Unit) { onDispose { VoicemailPlayer.stop() } }
     Card(Modifier.fillMaxWidth()) {
@@ -71,9 +73,26 @@ internal fun VoicemailSettingsSection(rt: GatewayRuntime) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(file.nameWithoutExtension, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { VoicemailPlayer.play(file) }) { Text(t("تشغيل", "Play")) }
-                    TextButton(onClick = { VoicemailPlayer.stop(); file.delete(); refresh++ }) { Text(t("حذف", "Delete")) }
+                    TextButton(onClick = { pendingDelete = file }) { Text(t("حذف", "Delete")) }
                 }
             }
         }
+    }
+    pendingDelete?.let { file ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(t("حذف الرسالة الصوتية؟", "Delete voicemail?")) },
+            text = { Text(t("سيُحذف التسجيل نهائيًا من مساحة التطبيق الخاصة.", "This recording will be permanently deleted from the app's private storage.")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    VoicemailPlayer.stop()
+                    val deleted = runCatching { file.delete() }.getOrDefault(false)
+                    result = if (deleted) t("تم حذف الرسالة الصوتية.", "Voicemail deleted.") else t("تعذر حذف الملف الصوتي.", "Could not delete the audio file.")
+                    pendingDelete = null
+                    refresh++
+                }) { Text(t("حذف نهائيًا", "Delete permanently")) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text(t("إلغاء", "Cancel")) } },
+        )
     }
 }
