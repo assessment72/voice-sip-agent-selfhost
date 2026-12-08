@@ -38,7 +38,9 @@ internal data class AudioCapabilities(val direct: Boolean, val redirect: Boolean
                     AppOpsManager.MODE_ERRORED -> "errored"
                     else -> "mode_$mode"
                 }
-            }.getOrElse { "unavailable:${it.javaClass.simpleName}" }
+            }.getOrElse {
+                if (it is NoSuchFieldException) "not_defined" else "unavailable:${it.javaClass.simpleName}"
+            }
             val source = runCatching { record.audioSource }.getOrDefault(-1)
             val sourceName = when (source) {
                 android.media.MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"

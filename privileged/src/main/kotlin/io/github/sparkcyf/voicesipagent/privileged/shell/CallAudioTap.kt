@@ -368,8 +368,10 @@ internal class CallAudioTap(
     }
 
     fun stats(): String {
+        if (silentSinceMs != null && ::record.isInitialized) checkSilenceAlert()
         val frameDelta = downFrames - upFrames
         val deltaPercent = if (downFrames == 0L) 0.0 else kotlin.math.abs(frameDelta) * 100.0 / downFrames
+        val silentForMs = silentSinceMs?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) } ?: 0L
         val capture = if (::record.isInitialized) runCatching {
             AudioCapabilities.runtimeCaptureDetails(ctx, record, audioManager)
         }.getOrDefault("captureDiagnostics=failed") else "captureDiagnostics=unavailable"
@@ -377,6 +379,7 @@ internal class CallAudioTap(
         "frameDelta=$frameDelta(${String.format(java.util.Locale.US, "%.2f", deltaPercent)}% of downlink) " +
         "downPeak=$downPeak(${peakDbfs(downPeak)}dBFS) upPeak=$upPeak(${peakDbfs(upPeak)}dBFS) rawUpPeak=$upInputPeak " +
         "downVoiced=$downVoiced upVoiced=$upVoiced" +
+        " silentAlert=${if (silentAlertLogged) "AUDIO_DOWNLINK_SILENT" else "none"} silentForMs=$silentForMs " +
         " readCalls=$readCalls lastReadBytes=$lastReadResult rawProbeSamples=$rawProbeSamples " +
         "rawProbeNonZero=$rawProbeNonZeroSamples rawProbeZero=$rawProbeZeroSamples " +
         "rawFirst320Hex=${rawProbeFirstBytes.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }} " +
@@ -425,7 +428,7 @@ internal class CallAudioTap(
             val capture = runCatching {
                 AudioCapabilities.runtimeCaptureDetails(ctx, record, audioManager)
             }.getOrDefault("captureDiagnostics=failed")
-            Log.e(TAG, "AUDIO_DOWNLINK_SILENT device=${Build.MANUFACTURER}/${Build.MODEL} " +
+            Log.i(TAG, "AUDIO_DOWNLINK_SILENT device=${Build.MANUFACTURER}/${Build.MODEL} " +
                 "method=$usedMethod downFrames=$downFrames readCalls=$readCalls lastReadBytes=$lastReadResult " +
                 "downPeak=$downPeak downVoiced=$downVoiced rawProbeSamples=$rawProbeSamples " +
                 "rawProbeNonZero=$rawProbeNonZeroSamples rawProbeZero=$rawProbeZeroSamples $capture")
