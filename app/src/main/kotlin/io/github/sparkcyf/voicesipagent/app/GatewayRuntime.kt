@@ -917,12 +917,35 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     private fun newVoicemail() = VoicemailEndpoint(
-        greeting = { VoicemailStore.greeting(app, audioFormat().sampleRate) },
+        greeting = {
+            val menuAvailable = voicemailMenuAvailable(settings)
+            VoicemailStore.greeting(app, audioFormat().sampleRate, menu = menuAvailable)
+        },
         // Runs on the call thread; file and network work moves to the worker.
         onMessage = { message -> worker.execute { storeVoicemail(message) } },
         answerDelayMs = settings.voicemailAnswerDelaySeconds * 1000L,
         format = audioFormat(),
+        menuDigit = { if (voicemailMenuAvailable(settings)) settings.voicemailMenuDigit.singleOrNull() else null },
+        onMenuSelection = { digit ->
+            val current = settings
+            val endpoint = sip
+            val target = employeeSipTarget(current)
+            if (digit == current.voicemailMenuDigit.singleOrNull() && voicemailMenuAvailable(current) &&
+                endpoint != null && target.isNotBlank()) {
+                bridge?.handoffTo(endpoint, target) == true
+            } else false
+        },
     )
+
+    private fun employeeSipTarget(s: GatewaySettings): String = s.humanHandoffTarget.trim().ifBlank {
+        if (s.serverMode) "employee" else ""
+    }
+
+    private fun voicemailMenuAvailable(s: GatewaySettings): Boolean {
+        val target = employeeSipTarget(s)
+        return s.voicemailMenuEnabled && s.voicemailMenuDigit.singleOrNull()?.let { it in '0'..'9' } == true &&
+            target.isNotBlank() && sip?.status?.ready == true && VoicemailStore.menuGreetingFile(app).isFile
+    }
 
     private fun storeVoicemail(message: VoicemailMessage) {
         runCatching { VoicemailStore.save(app, message) }
@@ -952,7 +975,14 @@ class GatewayRuntime private constructor(context: Context) {
         val updated = settings.copy(voicemailEnabled = on, aiAutoAnswer = settings.aiAutoAnswer && !on)
         settingsStore.save(updated); _settings.value = updated
         AppLog.i("voicemail ${if (on) "ON" else "OFF"}")
-        if (on && !VoicemailStore.greetingFile(app).isFile) generateGreeting(updated.voicemailGreeting) { AppLog.i("voicemail greeting: $it") }
+        if (on && !VoicemailStore.greetingFile(app).isFile) {
+            generateGreeting(updated.voicemailGreeting) { result ->
+                AppLog.i("voicemail greeting: $result")
+                if (updated.voicemailMenuEnabled) generateMenuGreeting(updated) { AppLog.i("voicemail menu: $it") }
+            }
+        } else if (on && updated.voicemailMenuEnabled && !VoicemailStore.menuGreetingFile(app).isFile) {
+            generateMenuGreeting(updated) { AppLog.i("voicemail menu: $it") }
+        }
         rebuildBridge()
         updateReadiness()
     }
@@ -962,13 +992,71 @@ class GatewayRuntime private constructor(context: Context) {
             voicemailGreeting = greeting.trim().ifBlank { DEFAULT_VOICEMAIL_GREETING }.take(600),
             voicemailAnswerDelaySeconds = delaySeconds.coerceIn(1, 30),
         )
+        if (updated.voicemailMenuEnabled && updated.voicemailGreeting != settings.voicemailGreeting) {
+            VoicemailStore.menuGreetingFile(app).delete()
+        }
         val delayChanged = updated.voicemailAnswerDelaySeconds != settings.voicemailAnswerDelaySeconds
         settingsStore.save(updated); _settings.value = updated
         // The delay is read when the bridge is built; never rebuild under a live call.
         if (delayChanged && updated.voicemailEnabled) {
             if (hasActiveWork()) voicemailPending = voicemailPending ?: true else rebuildBridge()
         }
-        generateGreeting(updated.voicemailGreeting, callback)
+        generateGreeting(updated.voicemailGreeting) { greetingResult ->
+            if (updated.voicemailMenuEnabled) {
+                generateMenuGreeting(updated) { menuResult ->
+                    val disabled = !VoicemailStore.menuGreetingFile(app).isFile && disableMenuIfUnchanged(updated)
+                    callback(if (disabled) "$greetingResult $menuResult تم إيقاف القائمة لعدم توفر صوت التعليمات." else "$greetingResult $menuResult")
+                }
+            } else callback(greetingResult)
+        }
+    }
+
+    fun saveVoicemailMenuSettings(enabled: Boolean, digitText: String, prompt: String, callback: (String) -> Unit = {}) = worker.execute {
+        val digit = digitText.trim().singleOrNull()?.takeIf { it in '0'..'9' }
+            ?: if (!enabled) settings.voicemailMenuDigit.singleOrNull()?.takeIf { it in '0'..'9' } ?: '1' else null
+        if (digit == null) {
+            callback("اختر رقماً واحداً من 0 إلى 9.")
+            return@execute
+        }
+        val current = settings
+        if (enabled && employeeSipTarget(current).isBlank()) {
+            callback("حدّد وجهة الموظف في إعدادات SIP أولاً.")
+            return@execute
+        }
+        if (enabled) VoicemailStore.menuGreetingFile(app).delete()
+        val updated = current.copy(
+            voicemailMenuEnabled = enabled,
+            voicemailMenuDigit = digit.toString(),
+            voicemailMenuPrompt = prompt.trim().ifBlank { DEFAULT_VOICEMAIL_MENU_PROMPT }.take(600),
+        )
+        settingsStore.save(updated)
+        _settings.value = updated
+        if (enabled) {
+            generateMenuGreeting(updated) { result ->
+                val disabled = !VoicemailStore.menuGreetingFile(app).isFile && disableMenuIfUnchanged(updated)
+                callback(if (disabled) "$result تم إيقاف القائمة لأن ملف الصوت لم يُنشأ." else result)
+            }
+        } else callback("تم حفظ إعدادات القائمة الصوتية.")
+    }
+
+    private fun generateMenuGreeting(s: GatewaySettings, done: (String) -> Unit) {
+        val digit = s.voicemailMenuDigit.singleOrNull()?.takeIf { it in '0'..'9' } ?: '1'
+        val instruction = s.voicemailMenuPrompt.trim().ifBlank { DEFAULT_VOICEMAIL_MENU_PROMPT }
+        val keyedInstruction = if ("{digit}" in instruction) instruction.replace("{digit}", digit.toString())
+            else "$instruction للتواصل مع الموظف اضغط الرقم $digit."
+        val fullText = listOf(s.voicemailGreeting.trim(), keyedInstruction).filter { it.isNotBlank() }.joinToString(". ")
+        runCatching { VoicemailGreeting.generateMenu(app, fullText, done) }
+            .onFailure { AppLog.w("could not generate voicemail menu", it); done("فشل تجهيز تعليمات القائمة الصوتية.") }
+    }
+
+    private fun disableMenuIfUnchanged(expected: GatewaySettings): Boolean {
+        val current = settings
+        if (!current.voicemailMenuEnabled || current.voicemailGreeting != expected.voicemailGreeting ||
+            current.voicemailMenuDigit != expected.voicemailMenuDigit || current.voicemailMenuPrompt != expected.voicemailMenuPrompt) return false
+        val disabled = current.copy(voicemailMenuEnabled = false)
+        settingsStore.save(disabled)
+        _settings.value = disabled
+        return true
     }
 
     private fun generateGreeting(text: String, done: (String) -> Unit) {

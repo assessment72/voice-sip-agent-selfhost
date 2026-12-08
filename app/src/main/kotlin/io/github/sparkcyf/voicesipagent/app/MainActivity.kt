@@ -1119,8 +1119,8 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
         Field(t("Добавочный номер сотрудника (внешняя АТС)", "Employee extension (external PBX)"), humanHandoffTarget) { humanHandoffTarget = it }
         Text(if (serverMode) t("Встроенный SIP-сервер переводит звонок на единственный зарегистрированный софтфон. Для отдельных добавочных номеров сотрудников переключите режим на внешнюю АТС.",
             "Built-in SIP server mode transfers to the single registered softphone. Use external PBX mode to reach distinct employee extensions.")
-        else t("Укажите добавочный номер или SIP URI сотрудника. Клиент остаётся с Gemini, пока сотрудник не ответит; если он не ответит, разговор вернётся к ИИ.",
-            "Enter the employee extension or SIP URI. The caller stays with Gemini until the employee answers; if unanswered, the AI call is restored."), style = MaterialTheme.typography.bodySmall)
+        else t("Укажите добавочный номер или SIP URI сотрудника. Его использует передача от Gemini и голосового меню; при отсутствии ответа исходный сервис остаётся на линии.",
+            "Enter the employee extension or SIP URI. Gemini and the voicemail menu use this SIP target; if unanswered, the original service stays connected."), style = MaterialTheme.typography.bodySmall)
         Field(t("Префиксы для исходящих (через запятую, пусто = любой)", "Allowed dial-out prefixes (comma separated, empty = any)"), prefixes, info = "prefixes") { prefixes = it }
         Choice(t("Второй звонок при занятости", "Second call while busy"), BusyPolicy.entries, busy,
             { when (it) { BusyPolicy.REJECT -> t("Отклонять", "Reject"); BusyPolicy.IGNORE -> t("Отдать звонилке", "Leave to phone") } }, info = "busy") {

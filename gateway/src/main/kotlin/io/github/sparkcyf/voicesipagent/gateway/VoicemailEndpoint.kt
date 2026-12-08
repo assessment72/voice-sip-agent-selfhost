@@ -25,7 +25,8 @@ class VoicemailMessage(val number: String?, val startedAtMs: Long, val message: 
 
 /**
  * Answers a call after [answerDelayMs], plays [greeting] and a beep, then records the caller for at
- * most [maxRecordMs] and hangs up. It is an ordinary bridge side, so telephony code is unchanged.
+ * most [maxRecordMs] and hangs up. An optional menu digit can request a handoff while the call is
+ * bridged; non-matching digits leave the call in the normal voicemail flow.
  */
 class VoicemailEndpoint(
     private val greeting: () -> ShortArray,
@@ -33,6 +34,10 @@ class VoicemailEndpoint(
     private val answerDelayMs: Long = 1_000,
     private val maxRecordMs: Int = 120_000,
     private val format: PcmFormat = PcmFormat.NARROWBAND,
+    /** Null disables the IVR menu for this call. */
+    private val menuDigit: () -> Char? = { null },
+    /** Returns true when the gateway accepted the SIP handoff request. */
+    private val onMenuSelection: (Char) -> Boolean = { false },
 ) : CallEndpoint, AutoCloseable {
     override val name = "voicemail"
     @Volatile private var closed = false
@@ -82,7 +87,7 @@ class VoicemailEndpoint(
 
         fun connect() {
             if (state != LegState.RINGING) return
-            val p = Port(prompt()) { hangup(HangupCause.NORMAL) }
+            val p = Port(prompt(), menuDigit(), onMenuSelection) { hangup(HangupCause.NORMAL) }
             synchronized(this) {
                 port = p
                 connectedAt = System.currentTimeMillis()
@@ -92,25 +97,44 @@ class VoicemailEndpoint(
 
         override fun ring() {}
         override fun answer() {}
-        override fun sendDtmf(digit: Char, durationMs: Int) {}
+        override fun sendDtmf(digit: Char, durationMs: Int) {
+            synchronized(this) { port }?.select(digit)
+        }
 
         override fun hangup(cause: HangupCause) {
             if (!transition(LegState.ENDED, cause)) return
             val (p, at) = synchronized(this) { port to connectedAt }
-            if (p != null && p.started) onMessage(VoicemailMessage(caller.number, at, p.recording(), format.sampleRate))
+            // CallBridge cancels the old voicemail leg only after the SIP employee answers. Do not
+            // save any audio captured during that successful handoff; failed attempts keep recording.
+            if (p != null && p.started && !(cause == HangupCause.CANCELLED && p.handoffRequested)) {
+                onMessage(VoicemailMessage(caller.number, at, p.recording(), format.sampleRate))
+            }
         }
 
-        private inner class Port(private val prompt: ShortArray, private val onFull: () -> Unit) : MediaPort {
+        private inner class Port(
+            private val prompt: ShortArray,
+            private val selectedDigit: Char?,
+            private val onMenuSelection: (Char) -> Boolean,
+            private val onFull: () -> Unit,
+        ) : MediaPort {
             override val format: PcmFormat get() = this@VoicemailEndpoint.format
             override val isClockSource = false
             private val frames = ArrayList<ShortArray>()
             private var played = 0
             private var full = false
             private val maxFrames = maxRecordMs / VoiceFormat.FRAME_MS
+            private val toneDetector = selectedDigit?.let { DtmfToneDetector(format.sampleRate) }
 
             /** True once audio actually flowed, i.e. the caller could hear the greeting. */
             @Volatile var started = false
                 private set
+            @Volatile var handoffRequested = false
+                private set
+
+            @Synchronized fun select(digit: Char) {
+                if (selectedDigit != digit || handoffRequested) return
+                handoffRequested = runCatching { onMenuSelection(digit) }.getOrDefault(false)
+            }
 
             override fun setClockListener(listener: FrameClockListener?) {}
 
@@ -126,6 +150,7 @@ class VoicemailEndpoint(
             }
 
             override fun writeFrame(frame: ShortArray) {
+                toneDetector?.accept(frame)?.let(::select)
                 val reachedLimit = synchronized(this) {
                     // Nothing is recorded until the beep has finished.
                     if (played < prompt.size || full) return

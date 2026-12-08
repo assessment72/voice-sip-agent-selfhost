@@ -15,6 +15,7 @@ class CallBridgeTest {
     private val cell = FakeEndpoint("cellular")
     private val sip = FakeEndpoint("sip")
     private lateinit var bridge: CallBridge
+    private var voicemailForTest: VoicemailEndpoint? = null
 
     private fun build(config: GatewayConfig = GatewayConfig(cellularInboundTarget = "302")) {
         bridge = CallBridge(
@@ -29,7 +30,10 @@ class CallBridgeTest {
     }
 
     @Before fun setUp() = build()
-    @After fun tearDown() = bridge.stop()
+    @After fun tearDown() {
+        bridge.stop()
+        voicemailForTest?.close()
+    }
 
     /** Waits for the bridge thread to drain, including tasks posted by the tasks it ran. */
     private fun settle() = repeat(3) { bridge.drain() }
@@ -249,6 +253,47 @@ class CallBridgeTest {
         assertEquals(LegState.CONNECTED, ai.state)
         assertTrue("Gemini leg is restored", bridge.session?.outbound === ai)
         assertNotNull("original AI media remains active", bridge.session?.media)
+    }
+
+    @Test
+    fun voicemailMenuChoiceDialsConfiguredSipEmployeeAndIgnoresOtherKeys() {
+        bridge.stop()
+        lateinit var ivrBridge: CallBridge
+        val voicemail = VoicemailEndpoint(
+            greeting = { ShortArray(1600) },
+            onMessage = {},
+            answerDelayMs = 1,
+            menuDigit = { '5' },
+            onMenuSelection = { ivrBridge.handoffTo(sip, "1001") },
+        )
+        voicemailForTest = voicemail
+        ivrBridge = CallBridge(
+            sideA = cell,
+            sideB = voicemail,
+            routeAtoB = { "voicemail" },
+            routeBtoA = { null },
+            config = GatewayConfig(cellularInboundTarget = "voicemail"),
+        )
+        bridge = ivrBridge
+        bridge.start()
+
+        val caller = cell.incoming("+967700000000")
+        val deadline = System.currentTimeMillis() + 2_000
+        while (bridge.session?.outbound?.state != LegState.CONNECTED && System.currentTimeMillis() < deadline) {
+            settle()
+            Thread.sleep(5)
+        }
+        settle()
+        assertEquals(LegState.CONNECTED, caller.state)
+
+        caller.remoteDtmf('2'); settle()
+        assertTrue("unsupported key must not dial an employee", sip.dialed.isEmpty())
+
+        caller.remoteDtmf('5'); settle()
+        assertEquals(1, sip.dialed.size)
+        assertEquals("1001", sip.dialed.single().target)
+        assertEquals(LegState.CONNECTED, caller.state)
+        assertEquals("voicemail", bridge.session?.handoffPrevious?.kind)
     }
 
     @Test

@@ -88,7 +88,7 @@ class CallBridge(
     fun addListener(l: BridgeListener) = listeners.addIfAbsent(l)
     fun removeListener(l: BridgeListener) = listeners.remove(l)
 
-    /** Dial the employee while keeping the caller on Gemini until the employee answers. */
+    /** Dial the employee while keeping the caller on the current service until the employee answers. */
     fun handoffTo(endpoint: CallEndpoint, target: String): Boolean {
         val snapshot = session ?: return false
         if (target.isBlank()) return false
@@ -98,7 +98,7 @@ class CallBridge(
             if (snapshot.inbound.state != LegState.CONNECTED || previous.state != LegState.CONNECTED) return@post
             val replacement = endpoint.dial(target.trim(), snapshot.inbound.remote)
             if (replacement.state == LegState.ENDED) {
-                log("handoff dial failed; Gemini remains connected")
+                log("handoff dial failed; ${previous.kind} remains connected")
                 return@post
             }
             snapshot.handoffPrevious = previous
@@ -232,7 +232,7 @@ class CallBridge(
                     }
                 }, config.mediaSetupTimeoutMs, TimeUnit.MILLISECONDS)
                 previous?.takeIf { it.state != LegState.ENDED }?.hangup(HangupCause.CANCELLED)
-                log("employee answered; media switched from Gemini to SIP")
+                log("employee answered; media switched from ${previous?.kind ?: "service"} to SIP")
             }
             if (s.connectedAtMs == null) {
                 s.connectedAtMs = System.currentTimeMillis()
@@ -274,7 +274,7 @@ class CallBridge(
             s.answerTimer?.cancel(false)
             s.answerTimer = null
             failed?.takeIf { it.state != LegState.ENDED }?.hangup(cause)
-            log("employee handoff failed; Gemini restored")
+            log("employee handoff failed; ${previous.kind} restored")
             notifyChanged(s)
             reevaluate(s)
         } else {

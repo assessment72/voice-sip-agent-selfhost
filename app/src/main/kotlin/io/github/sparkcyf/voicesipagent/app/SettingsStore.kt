@@ -15,6 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 
 const val DEFAULT_OUTSIDE_HOURS_TEXT = "شكراً لتواصلك. نحن خارج ساعات الدوام الآن وسنرد عليك عند العودة."
+const val DEFAULT_VOICEMAIL_MENU_PROMPT = "للتواصل مع الموظف اضغط الرقم {digit}، أو اترك رسالتك بعد الصافرة."
 
 data class GatewaySettings(
     /** Master switch; call cleanup and default-dialer restoration may finish later. */
@@ -88,6 +89,12 @@ data class GatewaySettings(
     val voicemailGreeting: String = DEFAULT_VOICEMAIL_GREETING,
     /** Ringing time before voicemail answers; below the bridge's 45 s answer timeout. */
     val voicemailAnswerDelaySeconds: Int = 1,
+    /** Offer a single-key SIP employee handoff from the voicemail greeting. */
+    val voicemailMenuEnabled: Boolean = false,
+    /** Single DTMF digit, 0..9, that requests the employee handoff. */
+    val voicemailMenuDigit: String = "1",
+    /** Additional spoken instructions appended to the greeting; {digit} is replaced at runtime. */
+    val voicemailMenuPrompt: String = DEFAULT_VOICEMAIL_MENU_PROMPT,
     /** WhatsApp apps the notification bridge may read and answer. */
     val whatsappAllowPersonal: Boolean = true,
     val whatsappAllowBusiness: Boolean = true,
@@ -205,6 +212,9 @@ class SettingsStore(context: Context) {
         voicemailEnabled = prefs.getBoolean("voicemail_enabled", false),
         voicemailGreeting = prefs.getString("voicemail_greeting", null) ?: DEFAULT_VOICEMAIL_GREETING,
         voicemailAnswerDelaySeconds = prefs.getInt("voicemail_answer_delay", 1).coerceIn(1, 30),
+        voicemailMenuEnabled = prefs.getBoolean("voicemail_menu_enabled", false),
+        voicemailMenuDigit = prefs.getString("voicemail_menu_digit", "1")?.filter { it in '0'..'9' }?.take(1).orEmpty().ifBlank { "1" },
+        voicemailMenuPrompt = prefs.getString("voicemail_menu_prompt", null) ?: DEFAULT_VOICEMAIL_MENU_PROMPT,
         whatsappAllowPersonal = prefs.getBoolean("whatsapp_allow_personal", true),
         whatsappAllowBusiness = prefs.getBoolean("whatsapp_allow_business", true),
         whatsappReplyInGroups = prefs.getBoolean("whatsapp_reply_groups", false),
@@ -282,6 +292,9 @@ class SettingsStore(context: Context) {
             .putBoolean("voicemail_enabled", s.voicemailEnabled)
             .putString("voicemail_greeting", s.voicemailGreeting)
             .putInt("voicemail_answer_delay", s.voicemailAnswerDelaySeconds)
+            .putBoolean("voicemail_menu_enabled", s.voicemailMenuEnabled)
+            .putString("voicemail_menu_digit", s.voicemailMenuDigit.filter { it in '0'..'9' }.take(1).ifBlank { "1" })
+            .putString("voicemail_menu_prompt", s.voicemailMenuPrompt.take(600))
             .putBoolean("whatsapp_allow_personal", s.whatsappAllowPersonal)
             .putBoolean("whatsapp_allow_business", s.whatsappAllowBusiness)
             .putBoolean("whatsapp_reply_groups", s.whatsappReplyInGroups)
