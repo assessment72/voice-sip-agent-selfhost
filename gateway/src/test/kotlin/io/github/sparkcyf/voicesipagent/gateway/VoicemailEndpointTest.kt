@@ -6,7 +6,6 @@ import io.github.sparkcyf.voicesipagent.voice.Party
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -35,6 +34,33 @@ class VoicemailEndpointTest {
         }
     }
 
+    private fun dtmfFrame(low: Int, high: Int, start: Int) = ShortArray(160) {
+        val t = (start + it) / 8000.0
+        (3000 * (Math.sin(2 * Math.PI * low * t) + Math.sin(2 * Math.PI * high * t))).toInt().toShort()
+    }
+
+    @Test fun callerKeyPressIsReportedEvenWhileTheGreetingStillPlays() {
+        val digits = CopyOnWriteArrayList<Char>()
+        VoicemailEndpoint({ ShortArray(80_000) }, { }, answerDelayMs = 1, onDigit = { digits.add(it) }).use { vm ->
+            val leg = connected(vm)
+            val port = leg.media!!
+            repeat(20) { port.readFrame(); port.writeFrame(dtmfFrame(697, 1209, it * 160)) } // key "1", greeting far from done
+            repeat(10) { port.readFrame(); port.writeFrame(ShortArray(160)) }
+            assertEquals(listOf('1'), digits.toList())
+            leg.hangup()
+        }
+    }
+
+    @Test fun aThrowingDigitHandlerCannotBreakTheCall() {
+        VoicemailEndpoint({ ShortArray(80_000) }, { }, answerDelayMs = 1, onDigit = { error("boom") }).use { vm ->
+            val leg = connected(vm)
+            val port = leg.media!!
+            repeat(20) { port.readFrame(); port.writeFrame(dtmfFrame(770, 1336, it * 160)) }
+            assertEquals(LegState.CONNECTED, leg.state)
+            leg.hangup()
+        }
+    }
+
     @Test fun hangupBeforeAnswerLeavesNoMessage() {
         val saved = CopyOnWriteArrayList<VoicemailMessage>()
         VoicemailEndpoint({ ShortArray(0) }, { saved.add(it) }, answerDelayMs = 60_000).use { vm ->
@@ -42,69 +68,6 @@ class VoicemailEndpointTest {
             leg.hangup()
             assertNull(leg.media)
             assertEquals(0, saved.size)
-        }
-    }
-
-    @Test fun configuredDigitRequestsHandoffAndOtherDigitsAreIgnored() {
-        val saved = CopyOnWriteArrayList<VoicemailMessage>()
-        val selected = CopyOnWriteArrayList<Char>()
-        VoicemailEndpoint(
-            greeting = { ShortArray(1600) },
-            onMessage = { saved.add(it) },
-            answerDelayMs = 1,
-            menuDigit = { '5' },
-            onMenuSelection = { selected.add(it); true },
-        ).use { vm ->
-            val leg = connected(vm)
-            leg.media!!.readFrame()
-            leg.sendDtmf('2')
-            assertEquals(emptyList<Char>(), selected.toList())
-            leg.sendDtmf('5')
-            leg.sendDtmf('5')
-            assertEquals(listOf('5'), selected.toList())
-            leg.hangup(HangupCause.CANCELLED)
-            assertEquals("successful handoff must not be saved as voicemail", 0, saved.size)
-        }
-    }
-
-    @Test fun rejectedMenuSelectionFallsBackToRecording() {
-        val saved = CopyOnWriteArrayList<VoicemailMessage>()
-        VoicemailEndpoint(
-            greeting = { ShortArray(1600) },
-            onMessage = { saved.add(it) },
-            answerDelayMs = 1,
-            menuDigit = { '1' },
-            onMenuSelection = { false },
-        ).use { vm ->
-            val leg = connected(vm)
-            val port = leg.media!!
-            leg.sendDtmf('1')
-            val voice = ShortArray(160) { 1000 }
-            repeat(100) { port.readFrame(); port.writeFrame(voice) }
-            leg.hangup()
-            assertEquals(1, saved.size)
-            assertTrue(saved.single().message.isNotEmpty())
-        }
-    }
-
-    @Test fun inBandDtmfFromCallerAudioSelectsTheMenuOption() {
-        val selected = CopyOnWriteArrayList<Char>()
-        VoicemailEndpoint(
-            greeting = { ShortArray(1600) },
-            onMessage = {},
-            answerDelayMs = 1,
-            menuDigit = { '5' },
-            onMenuSelection = { selected.add(it); true },
-        ).use { vm ->
-            val leg = connected(vm)
-            val tone = ShortArray(160) { index ->
-                val low = kotlin.math.sin(2.0 * Math.PI * 770.0 * index / 8_000.0) * 2_500.0
-                val high = kotlin.math.sin(2.0 * Math.PI * 1_336.0 * index / 8_000.0) * 2_500.0
-                (low + high).toInt().toShort()
-            }
-            leg.media!!.writeFrame(tone)
-            leg.media!!.writeFrame(tone)
-            assertEquals(listOf('5'), selected.toList())
         }
     }
 

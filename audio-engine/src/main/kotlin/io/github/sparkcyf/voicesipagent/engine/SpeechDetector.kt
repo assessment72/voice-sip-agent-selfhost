@@ -15,6 +15,10 @@ class SpeechDetector(initialNoiseFloorRms: Double = 80.0) {
     var noiseFloorRms: Double = initialNoiseFloorRms
         private set
 
+    /** RMS of the frame most recently passed to [isSpeech]; used by the engine's echo guard. */
+    var lastRms: Double = 0.0
+        private set
+
     fun isSpeech(frame: ShortArray): Boolean {
         if (frame.isEmpty()) return false
         var sumSquares = 0.0
@@ -25,6 +29,7 @@ class SpeechDetector(initialNoiseFloorRms: Double = 80.0) {
             if (amplitude > peak) peak = amplitude
         }
         val rms = sqrt(sumSquares / frame.size)
+        lastRms = rms
         val threshold = maxOf(MIN_RMS, noiseFloorRms * NOISE_MULTIPLIER)
         val speech = rms >= threshold && peak >= MIN_PEAK
         if (!speech) noiseFloorRms = noiseFloorRms * 0.98 + rms * 0.02

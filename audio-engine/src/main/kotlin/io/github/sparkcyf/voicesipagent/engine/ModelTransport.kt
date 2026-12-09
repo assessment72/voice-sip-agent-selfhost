@@ -18,6 +18,9 @@ data class TransportCapabilities(
 interface TransportEvents {
     fun onReady()
 
+    /** The session dropped and is being re-established; caller audio must wait until [onReady] again. */
+    fun onReconnecting() {}
+
     /** PCM16LE at [TransportCapabilities.outputRate]. Chunks are not frame aligned and may arrive late. */
     fun onAudio(pcm: ByteArray)
     fun onInterrupted()

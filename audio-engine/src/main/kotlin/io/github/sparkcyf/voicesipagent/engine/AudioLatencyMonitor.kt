@@ -44,3 +44,36 @@ data class AudioLatencySnapshot(
             "bufferedMs=${bufferedMs.format()} bargeInStopMs=${bargeInStopMs.format()} " +
             "bargeInConfirmMs=${bargeInConfirmMs.format()} underrunTicks=$underrunTicks"
 }
+
+/**
+ * Wall-clock milestones of one call on the engine clock, plus loss counters. A null milestone means
+ * it has not happened (yet). All values are locally observed; none is a one-way network latency.
+ */
+data class AudioTimeline(
+    /** First caller frame handed to the engine. */
+    val firstCallerFrameAtMs: Long? = null,
+    /** Model transport reported ready (session set up). */
+    val uplinkReadyAtMs: Long? = null,
+    /** First caller frame the transport accepted. */
+    val firstFrameSentAtMs: Long? = null,
+    /** First model audio chunk that was kept (not discarded as stale). */
+    val firstModelAudioAtMs: Long? = null,
+    /** First model frame actually handed to the telephone. */
+    val firstFramePlayedAtMs: Long? = null,
+    val preReadyBufferedFrames: Long = 0,
+    val preReadyFlushedFrames: Long = 0,
+    val preReadyDroppedFrames: Long = 0,
+    /** Caller frames refused by the transport plus frames dropped from the pre-ready buffer. */
+    val uplinkLostFrames: Long = 0,
+    /** Model frames dropped by the bounded playout buffer (too late to play). */
+    val downlinkDroppedFrames: Long = 0,
+    /** Model chunks discarded as belonging to an interrupted response. */
+    val lateChunks: Long = 0,
+) {
+    fun summary(): String =
+        "firstCallerFrame=${firstCallerFrameAtMs ?: "na"} uplinkReady=${uplinkReadyAtMs ?: "na"} " +
+            "firstSent=${firstFrameSentAtMs ?: "na"} firstModelAudio=${firstModelAudioAtMs ?: "na"} " +
+            "firstPlayed=${firstFramePlayedAtMs ?: "na"} preReadyBuffered=$preReadyBufferedFrames " +
+            "preReadyFlushed=$preReadyFlushedFrames preReadyDropped=$preReadyDroppedFrames " +
+            "uplinkLost=$uplinkLostFrames downlinkDropped=$downlinkDroppedFrames lateChunks=$lateChunks"
+}

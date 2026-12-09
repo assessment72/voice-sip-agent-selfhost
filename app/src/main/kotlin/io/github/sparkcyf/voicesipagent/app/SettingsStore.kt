@@ -15,7 +15,6 @@ import javax.crypto.spec.GCMParameterSpec
 
 
 const val DEFAULT_OUTSIDE_HOURS_TEXT = "شكراً لتواصلك. نحن خارج ساعات الدوام الآن وسنرد عليك عند العودة."
-const val DEFAULT_VOICEMAIL_MENU_PROMPT = "للتواصل مع الموظف اضغط الرقم {digit}، أو اترك رسالتك بعد الصافرة."
 
 data class GatewaySettings(
     /** Master switch; call cleanup and default-dialer restoration may finish later. */
@@ -52,8 +51,6 @@ data class GatewaySettings(
     val allowedPrefixes: String = "",
     val busyPolicy: BusyPolicy = BusyPolicy.REJECT,
     val audioMethod: Int = AudioMethod.AUTO,
-    /** In AUTO mode, try the alternate audio backend on the next call after sustained digital silence. */
-    val adaptiveAudioFallbackEnabled: Boolean = true,
     val callAccess: Int = CallAccess.AUTO,
     /** Which SIP implementation backs the PBX side. */
     val sipStack: SipStack = SipStack.BUILTIN,
@@ -89,12 +86,15 @@ data class GatewaySettings(
     val voicemailGreeting: String = DEFAULT_VOICEMAIL_GREETING,
     /** Ringing time before voicemail answers; below the bridge's 45 s answer timeout. */
     val voicemailAnswerDelaySeconds: Int = 1,
-    /** Offer a single-key SIP employee handoff from the voicemail greeting. */
+    /** Offer the caller a key-press menu that transfers to an employee over SIP. */
     val voicemailMenuEnabled: Boolean = false,
-    /** Single DTMF digit, 0..9, that requests the employee handoff. */
-    val voicemailMenuDigit: String = "1",
-    /** Additional spoken instructions appended to the greeting; {digit} is replaced at runtime. */
-    val voicemailMenuPrompt: String = DEFAULT_VOICEMAIL_MENU_PROMPT,
+    val voicemailEmployees: List<VoicemailEmployee> = emptyList(),
+    /** Caller speech (in 20 ms frames) that interrupts the AI's reply. */
+    val voiceBargeInFrames: Int = VoiceTuning.DEFAULT_BARGE_IN_FRAMES,
+    /** Echo guard strength in percent of our own playback level; 0 = off. */
+    val voiceEchoGuardPercent: Int = VoiceTuning.DEFAULT_ECHO_PERCENT,
+    /** Backend the Automatic audio mode switched to after a dead capture; -1 = none. */
+    val autoAudioOverride: Int = -1,
     /** WhatsApp apps the notification bridge may read and answer. */
     val whatsappAllowPersonal: Boolean = true,
     val whatsappAllowBusiness: Boolean = true,
@@ -194,7 +194,6 @@ class SettingsStore(context: Context) {
         allowedPrefixes = prefs.getString("allowed_prefixes", "")!!,
         busyPolicy = runCatching { BusyPolicy.valueOf(prefs.getString("busy_policy", "REJECT")!!) }.getOrDefault(BusyPolicy.REJECT),
         audioMethod = prefs.getInt("audio_method", AudioMethod.AUTO).takeIf { it in 0..2 } ?: AudioMethod.AUTO,
-        adaptiveAudioFallbackEnabled = prefs.getBoolean("adaptive_audio_fallback", true),
         callAccess = prefs.getInt("call_access", CallAccess.AUTO).takeIf { it in 0..2 } ?: CallAccess.AUTO,
         sipStack = SipStack.of(prefs.getString("sip_stack", null)) ?: SipStack.BUILTIN,
         serverMode = prefs.getBoolean("server_mode", true),
@@ -213,8 +212,12 @@ class SettingsStore(context: Context) {
         voicemailGreeting = prefs.getString("voicemail_greeting", null) ?: DEFAULT_VOICEMAIL_GREETING,
         voicemailAnswerDelaySeconds = prefs.getInt("voicemail_answer_delay", 1).coerceIn(1, 30),
         voicemailMenuEnabled = prefs.getBoolean("voicemail_menu_enabled", false),
-        voicemailMenuDigit = prefs.getString("voicemail_menu_digit", "1")?.filter { it in '0'..'9' }?.take(1).orEmpty().ifBlank { "1" },
-        voicemailMenuPrompt = prefs.getString("voicemail_menu_prompt", null) ?: DEFAULT_VOICEMAIL_MENU_PROMPT,
+        voicemailEmployees = VoicemailMenu.decode(prefs.getString("voicemail_employees", null)),
+        voiceBargeInFrames = prefs.getInt("voice_barge_in_frames", VoiceTuning.DEFAULT_BARGE_IN_FRAMES)
+            .coerceIn(VoiceTuning.MIN_BARGE_IN_FRAMES, VoiceTuning.MAX_BARGE_IN_FRAMES),
+        voiceEchoGuardPercent = prefs.getInt("voice_echo_guard_percent", VoiceTuning.DEFAULT_ECHO_PERCENT)
+            .coerceIn(0, VoiceTuning.MAX_ECHO_PERCENT),
+        autoAudioOverride = prefs.getInt("auto_audio_override", -1).takeIf { it in 1..2 } ?: -1,
         whatsappAllowPersonal = prefs.getBoolean("whatsapp_allow_personal", true),
         whatsappAllowBusiness = prefs.getBoolean("whatsapp_allow_business", true),
         whatsappReplyInGroups = prefs.getBoolean("whatsapp_reply_groups", false),
@@ -274,7 +277,6 @@ class SettingsStore(context: Context) {
             .putString("allowed_prefixes", s.allowedPrefixes.trim())
             .putString("busy_policy", s.busyPolicy.name)
             .putInt("audio_method", s.audioMethod)
-            .putBoolean("adaptive_audio_fallback", s.adaptiveAudioFallbackEnabled)
             .putInt("call_access", s.callAccess)
             .putString("sip_stack", s.sipStack.id)
             .putBoolean("server_mode", s.serverMode)
@@ -293,8 +295,10 @@ class SettingsStore(context: Context) {
             .putString("voicemail_greeting", s.voicemailGreeting)
             .putInt("voicemail_answer_delay", s.voicemailAnswerDelaySeconds)
             .putBoolean("voicemail_menu_enabled", s.voicemailMenuEnabled)
-            .putString("voicemail_menu_digit", s.voicemailMenuDigit.filter { it in '0'..'9' }.take(1).ifBlank { "1" })
-            .putString("voicemail_menu_prompt", s.voicemailMenuPrompt.take(600))
+            .putString("voicemail_employees", VoicemailMenu.encode(s.voicemailEmployees))
+            .putInt("voice_barge_in_frames", s.voiceBargeInFrames)
+            .putInt("voice_echo_guard_percent", s.voiceEchoGuardPercent)
+            .putInt("auto_audio_override", s.autoAudioOverride)
             .putBoolean("whatsapp_allow_personal", s.whatsappAllowPersonal)
             .putBoolean("whatsapp_allow_business", s.whatsappAllowBusiness)
             .putBoolean("whatsapp_reply_groups", s.whatsappReplyInGroups)

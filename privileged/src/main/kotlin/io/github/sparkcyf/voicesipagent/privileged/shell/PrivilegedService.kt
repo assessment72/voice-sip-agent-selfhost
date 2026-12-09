@@ -262,6 +262,8 @@ class PrivilegedService(context: Context) : IPrivilegedService.Stub() {
         private val PHONE_RUNTIME_PERMISSIONS = listOf(
             "android.permission.CALL_PHONE",
             "android.permission.READ_PHONE_STATE",
+            // Runtime-grantable audio access for the app itself; the call-tap permissions stay with the shell identity.
+            "android.permission.RECORD_AUDIO",
         )
     }
 }

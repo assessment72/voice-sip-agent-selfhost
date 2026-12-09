@@ -41,7 +41,6 @@ class SchedulesBoardModelTest {
         assertEquals("علي", items.first { it.id == "a" }.customerName)
         assertEquals("عميل غير محفوظ", items.first { it.id == "s" }.customerName)
         assertEquals(ScheduleKind.SMS, items.first { it.id == "s" }.kind)
-        assertEquals("x", items.first { it.id == "s" }.message)
     }
 
     @Test fun onlyActiveNonRunningItemsAreCancellable() {

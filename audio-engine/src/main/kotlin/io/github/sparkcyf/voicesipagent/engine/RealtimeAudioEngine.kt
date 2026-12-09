@@ -24,6 +24,24 @@ data class RealtimeAudioConfig(
     val prebufferFrames: Int = 0,
     /** Longest a waiting frame is held back while the prebuffer fills. */
     val maxPrebufferWaitMs: Long = 400L,
+    /**
+     * Keep caller audio in a bounded buffer until [TransportEvents.onReady] (and again after
+     * [TransportEvents.onReconnecting]) instead of sending it to a transport that cannot take it.
+     */
+    val holdUplinkUntilReady: Boolean = false,
+    /** Largest number of caller frames held while the transport is not ready (250 = 5 s). */
+    val preReadyMaxFrames: Int = 250,
+    /** Frames of lead-in kept before the first speech frame so the first syllable is not clipped. */
+    val preRollFrames: Int = 10,
+    /** Buffered frames sent per live frame while catching up after the transport became ready. */
+    val catchUpFramesPerTick: Int = 4,
+    /** Catch-up pauses while the transport already holds more than this much unsent audio. */
+    val catchUpBacklogLimitMs: Long = 120L,
+    /**
+     * Ignore caller "speech" quieter than this fraction of what we are currently playing: it is
+     * the assistant's own voice coming back on the line. 0 disables the guard.
+     */
+    val echoGuardRatio: Double = 0.0,
 ) {
     init {
         require(frameSamples > 0)
@@ -35,6 +53,11 @@ data class RealtimeAudioConfig(
         require(modelActiveWindowMs >= 0)
         require(prebufferFrames in 0..maxPlayoutFrames)
         require(maxPrebufferWaitMs >= 0)
+        require(preReadyMaxFrames > 0)
+        require(preRollFrames in 0..preReadyMaxFrames)
+        require(catchUpFramesPerTick > 0)
+        require(catchUpBacklogLimitMs >= 0)
+        require(echoGuardRatio >= 0.0)
     }
 }
 
@@ -81,6 +104,17 @@ class RealtimeAudioEngine(
     private val output24k = Pcm24kTo8kConverter(config.frameSamples)
     private val output16k = Pcm16kTo8kConverter(config.frameSamples)
     private val output8k = PcmFrameAssembler(config.frameSamples)
+    private val uplinkLock = Any()
+    private val preReady = PreReadyAudioBuffer(config.preReadyMaxFrames, config.preRollFrames)
+    private var uplinkReady = !config.holdUplinkUntilReady
+    private var preReadyBuffered = 0L
+    private var preReadyFlushed = 0L
+    private var firstCallerFrameAt: Long? = null
+    private var uplinkReadyAt: Long? = null
+    private var firstSentAt: Long? = null
+    private var firstModelAudioAt: Long? = null
+    private var firstPlayedAt: Long? = null
+    private var recentOutputRms = 0.0
     private var speechRun = 0
     private var started = false
     private var reconnectAttempts = 0
@@ -144,7 +178,12 @@ class RealtimeAudioEngine(
             val now = clock.nowMs()
             lastInputAt?.let { latency = latency.copy(uplinkGapMs = latency.uplinkGapMs.add(now - it)) }
             lastInputAt = now
+            if (firstCallerFrameAt == null) firstCallerFrameAt = now
             callerSpeech = detector.isSpeech(input)
+            // Far-end echo of our own playback is much quieter than a person who really interrupts.
+            if (callerSpeech && config.echoGuardRatio > 0.0 &&
+                detector.lastRms < config.echoGuardRatio * recentOutputRms
+            ) callerSpeech = false
             if (callerSpeech) {
                 if (speechRun == 0) speechRunStartedAt = now
                 speechRun++
@@ -173,18 +212,57 @@ class RealtimeAudioEngine(
             }
         }
 
+        sendUplink(input, callerSpeech)
+        return AudioFrameResult(callerSpeech, interrupted, true)
+    }
+
+    /**
+     * Sends [input] now, or keeps it in order behind older frames while the transport is not ready or
+     * still catching up. Runs outside the engine lock; [uplinkLock] only serialises uplink order.
+     */
+    private fun sendUplink(input: ShortArray, speech: Boolean) {
+        synchronized(uplinkLock) {
+            if (uplinkReady && preReady.isEmpty()) {
+                transmit(input)
+                return
+            }
+            preReady.offer(input, speech)
+            synchronized(this) { preReadyBuffered++ }
+            if (uplinkReady) drainCatchUp()
+        }
+    }
+
+    /** One transport call plus its bookkeeping. Caller holds [uplinkLock]. */
+    private fun transmit(frame: ShortArray): Boolean {
         val sendStarted = System.nanoTime()
-        val accepted = transport.sendAudio(encodeInput(input))
+        val accepted = transport.sendAudio(encodeInput(frame))
         val sendUs = (System.nanoTime() - sendStarted) / 1_000L
         val backlogMs = transport.pendingSendMs()
         synchronized(this) {
-            if (accepted) inputFrames++ else inputSendFailures++
+            if (accepted) {
+                inputFrames++
+                if (firstSentAt == null) firstSentAt = clock.nowMs()
+            } else inputSendFailures++
             latency = latency.copy(
                 uplinkSendUs = latency.uplinkSendUs.add(sendUs),
                 uplinkBacklogMs = backlogMs?.let { latency.uplinkBacklogMs.add(it) } ?: latency.uplinkBacklogMs,
             )
         }
-        return AudioFrameResult(callerSpeech, interrupted, true)
+        return accepted
+    }
+
+    /** Sends a few buffered frames, oldest first, without flooding the transport. Caller holds [uplinkLock]. */
+    private fun drainCatchUp() {
+        var sent = 0
+        while (sent < config.catchUpFramesPerTick) {
+            val backlog = transport.pendingSendMs()
+            if (backlog != null && backlog > config.catchUpBacklogLimitMs) break
+            val head = preReady.peek() ?: break
+            if (!transmit(head)) break
+            preReady.removeHead()
+            synchronized(this) { preReadyFlushed++ }
+            sent++
+        }
     }
 
     /** Downlink half: the next 20 ms of model audio, or null when there is nothing to play. */
@@ -195,6 +273,7 @@ class RealtimeAudioEngine(
         } else config.playbackRate
         val pending = playout.pendingFrames()
         val output = if (holdForPrebuffer(pending)) null else playout.read(effectivePlaybackRate)
+        recentOutputRms = if (output == null) recentOutputRms * ECHO_REF_DECAY else maxOf(frameRms(output), recentOutputRms * ECHO_REF_DECAY)
         if (output == null) {
             if (turnOpen && playedInTurn) buffering = config.prebufferFrames > 0
             if (turnOpen && playedInTurn && !gateArmed) {
@@ -204,6 +283,7 @@ class RealtimeAudioEngine(
         }
         outputFramesPlayed++
         playedInTurn = true
+        if (firstPlayedAt == null) firstPlayedAt = clock.nowMs()
         latency = latency.copy(bufferedMs = latency.bufferedMs.add(pending * FRAME_MS))
         turnFirstAudioAt?.let {
             latency = latency.copy(firstPlayMs = latency.firstPlayMs.add(clock.nowMs() - it))
@@ -278,8 +358,30 @@ class RealtimeAudioEngine(
     @Synchronized
     fun pendingPlayoutFrames(): Int = playout.pendingFrames()
 
+    /** Call milestones and loss counters for the report; see [AudioTimeline]. */
     @Synchronized
+    fun timeline(): AudioTimeline = AudioTimeline(
+        firstCallerFrameAtMs = firstCallerFrameAt,
+        uplinkReadyAtMs = uplinkReadyAt,
+        firstFrameSentAtMs = firstSentAt,
+        firstModelAudioAtMs = firstModelAudioAt,
+        firstFramePlayedAtMs = firstPlayedAt,
+        preReadyBufferedFrames = preReadyBuffered,
+        preReadyFlushedFrames = preReadyFlushed,
+        preReadyDroppedFrames = preReady.droppedFrames,
+        uplinkLostFrames = inputSendFailures + preReady.droppedFrames,
+        downlinkDroppedFrames = playout.droppedFrames,
+        lateChunks = playout.staleFrames + lateAudio.discardedChunks,
+    )
+
     fun stop(reason: String = "stopped") {
+        // Lock order is always uplinkLock before the engine lock (see sendUplink), never the reverse.
+        synchronized(uplinkLock) { preReady.clear() }
+        stopLocked(reason)
+    }
+
+    @Synchronized
+    private fun stopLocked(reason: String) {
         if (!started) return
         started = false
         resetOutput()
@@ -288,7 +390,18 @@ class RealtimeAudioEngine(
     }
 
     override fun onReady() {
-        reconnectAttempts = 0
+        synchronized(this) {
+            reconnectAttempts = 0
+            if (uplinkReadyAt == null) uplinkReadyAt = clock.nowMs()
+        }
+        synchronized(uplinkLock) {
+            uplinkReady = true
+            drainCatchUp()
+        }
+    }
+
+    override fun onReconnecting() {
+        synchronized(uplinkLock) { if (config.holdUplinkUntilReady) uplinkReady = false }
     }
 
     override fun onAudio(pcm: ByteArray) {
@@ -298,6 +411,7 @@ class RealtimeAudioEngine(
             val now = clock.nowMs()
             if (lateAudio.shouldDiscard(now)) return
             gateArmed = false
+            if (firstModelAudioAt == null) firstModelAudioAt = now
             if (!turnOpen) {
                 turnOpen = true
                 playedInTurn = false
@@ -367,6 +481,14 @@ class RealtimeAudioEngine(
 
     private companion object {
         const val FRAME_MS = 20L
+        /** Per-tick decay of the "recently played" level: about half after 25 ticks (0.5 s). */
+        const val ECHO_REF_DECAY = 0.97
+    }
+
+    private fun frameRms(frame: ShortArray): Double {
+        var sum = 0.0
+        for (v in frame) sum += v.toDouble() * v
+        return Math.sqrt(sum / frame.size)
     }
 
     private fun encodeInput(frame: ShortArray): ByteArray = when (transport.capabilities.inputRate) {

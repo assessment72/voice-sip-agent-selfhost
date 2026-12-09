@@ -11,7 +11,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 
 const val DEFAULT_VOICEMAIL_GREETING =
     "أهلاً بكم في عيادة الدكتور أنور. لا نستطيع الرد الآن. اتركوا اسمكم ورسالتكم بعد الصافرة، وسيتم تسجيلها."
@@ -23,11 +22,10 @@ internal object VoicemailStore {
     private fun root(context: Context) = File(context.filesDir, "voicemail").apply { mkdirs() }
     private fun messagesDir(context: Context) = File(root(context), "messages").apply { mkdirs() }
     fun greetingFile(context: Context) = File(root(context), "greeting.wav")
-    fun menuGreetingFile(context: Context) = File(root(context), "menu-greeting.wav")
 
     /** Empty when no greeting was generated yet: the caller then hears only the beep. */
-    fun greeting(context: Context, rate: Int, menu: Boolean = false): ShortArray {
-        val file = if (menu) menuGreetingFile(context) else greetingFile(context)
+    fun greeting(context: Context, rate: Int): ShortArray {
+        val file = greetingFile(context)
         if (!file.isFile) return ShortArray(0)
         return WavAudio.decode(file.readBytes(), rate) ?: ShortArray(0).also { AppLog.w("voicemail greeting format unsupported") }
     }
@@ -69,26 +67,16 @@ internal object VoicemailPlayer {
     }
 }
 
-/** Turns voicemail and menu text into WAV files with the phone's own text-to-speech engine. */
+/** Turns the greeting text into a WAV with the phone's own text-to-speech engine. */
 internal object VoicemailGreeting {
-    fun generate(context: Context, text: String, done: (String) -> Unit) =
-        generateTo(context, text, VoicemailStore.greetingFile(context), "voicemail-greeting", done)
-
-    fun generateMenu(context: Context, text: String, done: (String) -> Unit) =
-        generateTo(context, text, VoicemailStore.menuGreetingFile(context), "voicemail-menu", done)
-
-    private fun generateTo(context: Context, text: String, target: File, utteranceId: String, done: (String) -> Unit) {
+    fun generate(context: Context, text: String, done: (String) -> Unit) {
         val app = context.applicationContext
-        target.parentFile?.mkdirs()
-        val temp = File(target.parentFile, "${target.nameWithoutExtension}.tmp.wav")
-        temp.delete()
+        val target = VoicemailStore.greetingFile(app)
+        val temp = File(target.parentFile, "greeting.tmp.wav")
         var engine: TextToSpeech? = null
-        val finished = AtomicBoolean(false)
         fun finish(message: String) {
-            if (finished.compareAndSet(false, true)) {
-                engine?.shutdown()
-                done(message)
-            }
+            engine?.shutdown()
+            done(message)
         }
         engine = TextToSpeech(app) { status ->
             val tts = engine
@@ -102,20 +90,15 @@ internal object VoicemailGreeting {
                 return@TextToSpeech
             }
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onDone(id: String?) {
-                    val valid = temp.length() > 44 && WavAudio.decode(temp.readBytes(), 8000) != null
-                    val ok = valid && runCatching {
-                        temp.copyTo(target, overwrite = true)
-                        temp.delete()
-                        true
-                    }.getOrDefault(false)
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    val ok = temp.length() > 44 && WavAudio.decode(temp.readBytes(), 8000) != null && temp.renameTo(target)
                     finish(if (ok) "تم تجهيز رسالة الترحيب." else "صيغة الصوت الناتجة غير مدعومة.")
                 }
                 @Deprecated("Deprecated in Java")
-                override fun onError(id: String?) = finish("فشل توليد رسالة الترحيب.")
+                override fun onError(utteranceId: String?) = finish("فشل توليد رسالة الترحيب.")
             })
-            if (tts.synthesizeToFile(text, Bundle(), temp, utteranceId) != TextToSpeech.SUCCESS) {
+            if (tts.synthesizeToFile(text, Bundle(), temp, "voicemail-greeting") != TextToSpeech.SUCCESS) {
                 finish("فشل توليد رسالة الترحيب.")
             }
         }

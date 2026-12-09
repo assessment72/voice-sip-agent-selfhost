@@ -194,6 +194,8 @@ internal data class AiCallReport(
     val geminiFirstAudioPromptTokensMs: Long? = null,
     /** [io.github.sparkcyf.voicesipagent.engine.AudioLatencySnapshot.summary] of the call. */
     val audioLatency: String = "",
+    /** [io.github.sparkcyf.voicesipagent.engine.AudioTimeline.summary] of the call. */
+    val audioTimeline: String = "",
 ) {
     /** Builds privacy-conscious final log lines without phone numbers, names, or transcript text. */
     internal fun finalLogLines(): List<String> {
@@ -208,6 +210,7 @@ internal data class AiCallReport(
             "AI_CALL_GEMINI_PROOF callId=$id perFrameAck=none voiceActivityEvents=$geminiVoiceActivityEvents lastVoiceActivity=$geminiLastVoiceActivity firstVoiceActivityMs=${geminiFirstVoiceActivityMs ?: "na"} usageMetadataEvents=$geminiUsageMetadataEvents promptTokens=${geminiPromptTokens ?: "na"} audioPromptTokens=${geminiAudioPromptTokens ?: "na"} responseTokens=${geminiResponseTokens ?: "na"} totalTokens=${geminiTotalTokens ?: "na"} firstAudioPromptTokensMs=${geminiFirstAudioPromptTokensMs ?: "na"} inputTranscriptions=$geminiServerInputTranscriptionEvents modelTurns=$geminiServerModelTurnEvents turnCompleteEvents=$geminiServerTurnCompleteEvents",
             "AI_CALL_LEVELS callId=$id inputPeakDbfs=${inputPeakDbfs ?: "na"} inputRmsDbfs=${inputRmsDbfs ?: "na"} nearSilent=$inputSilentFrames/$inputMeasuredFrames uplinkQueuePeakBytes=$uplinkQueuePeakBytes uplinkBacklogDrops=$uplinkBacklogDrops simPeak=$simUplinkPeak simRms=${simUplinkRms ?: "na"}",
             "AI_CALL_LATENCY callId=$id ${audioLatency.ifBlank { "na" }}",
+            "AI_CALL_TIMELINE callId=$id ${audioTimeline.ifBlank { "na" }}",
             "AI_CALL_OUTPUT callId=$id audioChunks=$outputAudioChunks audioBytes=$outputAudioBytes framesReturned=$outputFrames dropped=$outputDroppedFrames queuePeak=$outputQueuePeak/$MAX_PLAYOUT_FRAMES simRoute=$simAudioRoute",
         )
     }
@@ -565,6 +568,7 @@ internal class GeminiAiEndpoint(
         private var client: GeminiLiveClient? = null
         private val transport = GeminiModelTransport()
         private val automaticRateEnabled = autoSpeechRate()
+        private val tuning = VoiceTuningSource.current()
         private val engine = RealtimeAudioEngine(
             transport,
             EngineClock.SYSTEM,
@@ -573,7 +577,9 @@ internal class GeminiAiEndpoint(
                 // A buffered reply is not lateness, so automatic mode keeps the natural rate.
                 playbackRate = if (automaticRateEnabled) 1.0 else speechRate().coerceIn(0.80f, 1.25f).toDouble(),
                 prebufferFrames = 10, // 200 ms, waited for at most 400 ms
-                speechFramesToInterrupt = 3, // 60 ms, so a line click does not discard a whole reply
+                speechFramesToInterrupt = tuning.safeBargeInFrames, // default 60 ms, so a line click does not discard a whole reply
+                holdUplinkUntilReady = true, // caller audio is buffered (bounded) until Gemini is set up, then replayed in order
+                echoGuardRatio = tuning.echoGuardRatio, // caller frames far quieter than our own playback are echo, not barge-in
             ),
         )
         @Volatile private var failureDetail = ""
@@ -584,6 +590,7 @@ internal class GeminiAiEndpoint(
         private val completedTurns = AtomicInteger(0)
         private var turnCompleteAt: Long? = null
         private val openingTurnStarted = AtomicBoolean(false)
+        private val captureDeadLogged = AtomicBoolean(false)
         private val callerIntentHandled = AtomicBoolean(false)
         private var intentTranscriptBuffer = ""
         private val hangupScheduler = Executors.newSingleThreadScheduledExecutor { task ->
@@ -652,7 +659,6 @@ internal class GeminiAiEndpoint(
         @Volatile private var callerSpeechVersion = 0L
         @Volatile private var silenceFollowUpCount = 0
         @Volatile private var silenceCheck: ScheduledFuture<*>? = null
-        private val captureDeadReported = AtomicBoolean(false)
         private val prompt = """أنت مساعد مبيعات آلي تابع لفريق المبيعات، ولست موظفاً بشرياً. إذا سأل العميل عن هويتك فقل بوضوح إنك مساعد آلي يساعد فريق المبيعات، ولا تدّع أنك موظف أو أنك أجريت تحققاً بشرياً.
         أنت متخصص في تسويق توريد الديزل والوقود للشركات والمشاريع ومحطات الوقود والمصانع والمقاولين.
 
@@ -753,10 +759,12 @@ ${context.salesInfo}
          */
         private fun scheduleCallerSilenceRecovery() {
             if (state != LegState.CONNECTED || silenceFollowUpCount >= 3) return
+
             if (port.inputMeter.isCaptureDead()) {
-                // Several seconds of exact digital zero means the capture path is broken, not that the caller is quiet.
-                if (captureDeadReported.compareAndSet(false, true)) {
-                    AppLog.w("AI_CALL_CAPTURE_DEAD frames=${port.inputMeter.frames}; skipping silence follow-ups")
+                // Pure digital zero means the capture path is broken, not that the customer is quiet.
+                // Prompting "can you hear me?" and then hanging up would punish a caller who is talking.
+                if (captureDeadLogged.compareAndSet(false, true)) {
+                    AppLog.w("AI_CALL_CAPTURE_DEAD frames=${port.inputMeter.frames} - skipping silence follow-ups; set Cellular audio to AUTO/OFFICIAL")
                     AudioCaptureHealth.reportDead()
                 }
                 return
@@ -862,8 +870,14 @@ ${context.salesInfo}
                             setupCompletedAfterStartMs = (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L)
                         }
                         if (resuming) {
-                            val queued = client?.sendClientText(GeminiReconnectPolicy.resumeTurn()) == true
-                            AppLog.i("Gemini Live reconnected; resume turn queued=$queued")
+                            if (openingTurnStarted.get()) {
+                                val queued = client?.sendClientText(GeminiReconnectPolicy.resumeTurn()) == true
+                                AppLog.i("Gemini Live reconnected; resume turn queued=$queued")
+                            } else {
+                                // The greeting never got out before the drop: send it now, exactly once.
+                                transition(LegState.CONNECTED); publishMedia(port); startOpeningTurn()
+                            }
+                            transport.ready()
                         } else {
                         transition(LegState.CONNECTED); publishMedia(port); startOpeningTurn(); transport.ready()
                         }
@@ -897,6 +911,7 @@ ${context.salesInfo}
         private fun scheduleReconnect(attempt: Int) {
             val dead = client
             client = null
+            transport.reconnecting()
             // The dropped session's turn is over; let what already arrived finish playing.
             transport.turnComplete()
             if (dead != null) {
@@ -991,7 +1006,8 @@ ${context.salesInfo}
                 geminiResponseTokens = geminiResponseTokens.get().takeIf { it >= 0L },
                 geminiTotalTokens = geminiTotalTokens.get().takeIf { it >= 0L },
                 geminiFirstAudioPromptTokensMs = geminiFirstAudioPromptTokensMs.get().takeIf { it >= 0L },
-                audioLatency = engine.latency().summary())
+                audioLatency = engine.latency().summary(),
+                audioTimeline = engine.timeline().summary())
             finalReport.logFinalReport()
             report(finalReport)
             onEnd()
@@ -1020,6 +1036,8 @@ ${context.salesInfo}
                     CallScenarioPolicy.openingTurn(context.direction, context.knownCustomer, openingCustomerContext),
                     "opening",
                 ) == true
+                // Latch only on a successful send, so a failed attempt is retried after reconnect, never repeated.
+                if (!queued) openingTurnStarted.set(false)
                 AppLog.i("Gemini Live call opening turn started=$queued")
             }
         }
@@ -1053,6 +1071,7 @@ ${context.salesInfo}
             override fun close(reason: String) { events = null }
             fun audio(bytes: ByteArray) { events?.onAudio(bytes); port.onEngineAudio(bytes) }
             fun ready() { events?.onReady() }
+            fun reconnecting() { events?.onReconnecting() }
             fun interrupted() { port.interruptOutput(); events?.onInterrupted() }
             fun turnComplete() { port.completeTurn(); events?.onTurnComplete() }
         }

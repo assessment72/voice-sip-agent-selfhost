@@ -28,18 +28,6 @@ class AudioLevelMeterTest {
         assertEquals(1L, meter.nearSilentFrames)
     }
 
-    @Test fun captureIsDeadOnlyAfterThreeSecondsOfExactDigitalZero() {
-        val meter = AudioLevelMeter()
-        repeat(AudioLevelMeter.DEAD_CAPTURE_FRAMES.toInt() - 1) { meter.add(ShortArray(160)) }
-        assertFalse(meter.isCaptureDead())
-        meter.add(ShortArray(160))
-        assertTrue(meter.isCaptureDead())
-
-        val withNoise = AudioLevelMeter()
-        repeat(AudioLevelMeter.DEAD_CAPTURE_FRAMES.toInt()) { withNoise.add(ShortArray(160) { if (it == 0) 1 else 0 }) }
-        assertFalse(withNoise.isCaptureDead())
-    }
-
     @Test fun quietLineNoiseIsNearSilentButLoudSpeechIsNot() {
         val meter = AudioLevelMeter()
         meter.add(ShortArray(160) { 50 })
@@ -54,5 +42,20 @@ class AudioLevelMeterTest {
         assertFalse(UplinkBacklogPolicy.shouldDrop(0))
         assertFalse(UplinkBacklogPolicy.shouldDrop(UplinkBacklogPolicy.MAX_QUEUE_BYTES))
         assertTrue(UplinkBacklogPolicy.shouldDrop(UplinkBacklogPolicy.MAX_QUEUE_BYTES + 1))
+    }
+
+    @Test fun captureIsDeadOnlyAfterEnoughPureZeroFrames() {
+        val meter = AudioLevelMeter()
+        repeat(149) { meter.add(ShortArray(160)) }
+        assertFalse(meter.isCaptureDead())
+        meter.add(ShortArray(160))
+        assertTrue(meter.isCaptureDead())
+    }
+
+    @Test fun anyNonZeroSampleMeansCaptureIsAlive() {
+        val meter = AudioLevelMeter()
+        repeat(200) { meter.add(ShortArray(160)) }
+        meter.add(ShortArray(160) { if (it == 7) 1 else 0 })
+        assertFalse(meter.isCaptureDead())
     }
 }

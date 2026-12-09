@@ -3,48 +3,40 @@ package io.github.sparkcyf.voicesipagent.app
 import io.github.sparkcyf.voicesipagent.privileged.AudioMethod
 
 /**
- * Learns a temporary alternative for AUTO mode after sustained digital silence is detected.
- * Explicit user-selected methods are never overridden; the learned choice applies to later calls only.
+ * Self-healing choice for the "Automatic" cellular-audio mode.
+ *
+ * Automatic normally lets the privileged tap pick a backend. If a call proves the capture was digitally dead
+ * (see [AudioLevelMeter.isCaptureDead]), the next automatic call tries the other explicit backend instead of
+ * repeating the same failure. An explicit user choice is never overridden, and the earpiece/mic mute switches
+ * are separate settings that this class never reads.
  */
 internal class AutoAudioMethodFallback(
-    private val enabled: () -> Boolean,
     private val officialSupported: () -> Boolean,
-    private val onMethodChanged: (Int?) -> Unit = {},
+    initial: Int? = null,
+    /** Called whenever the remembered choice changes, so it survives an app restart. */
+    private val onChange: (Int?) -> Unit = {},
 ) {
-    @Volatile private var override: Int? = null
+    @Volatile private var override: Int? = initial?.takeIf { it == AudioMethod.OFFICIAL || it == AudioMethod.LEGACY }
 
-    /** Return the learned backend only while AUTO and the adaptive option are both enabled. */
-    @Synchronized
-    fun effective(selected: Int): Int =
-        if (selected == AudioMethod.AUTO && enabled()) override ?: AudioMethod.AUTO else selected
+    /** The method to open for [selected]; only [AudioMethod.AUTO] can be redirected. */
+    fun effective(selected: Int): Int = if (selected == AudioMethod.AUTO) override ?: AudioMethod.AUTO else selected
 
-    /** Called only after enough PCM frames were observed and every sample was digital zero. */
-    @Synchronized
+    /** Called when a call ended with a dead capture while automatic mode was in charge. */
     fun onCaptureDead(selected: Int) {
-        if (selected != AudioMethod.AUTO || !enabled()) return
-        val next = when (override) {
+        if (selected != AudioMethod.AUTO) return
+        override = when (override) {
             null -> if (officialSupported()) AudioMethod.LEGACY else null
             AudioMethod.LEGACY -> if (officialSupported()) AudioMethod.OFFICIAL else null
             else -> AudioMethod.LEGACY
         }
-        if (override != next) {
-            override = next
-            onMethodChanged(next)
-        }
+        onChange(override)
     }
 
-    @Synchronized
-    fun reset() {
-        if (override != null) {
-            override = null
-            onMethodChanged(null)
-        }
-    }
-
+    fun reset() { override = null; onChange(null) }
     val current: Int? get() = override
 }
 
-/** Process-wide hook so the AI endpoint can report dead capture without depending on the audio opener. */
+/** Process-wide hook so the AI leg can report a dead capture without knowing about the audio opener. */
 internal object AudioCaptureHealth {
     @Volatile var listener: (() -> Unit)? = null
     fun reportDead() { listener?.invoke() }

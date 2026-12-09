@@ -43,6 +43,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Slider
+import kotlin.math.roundToInt
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -110,7 +111,6 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
     val h by rt.health.collectAsState()
     val log by AppLog.tail.collectAsState()
     val cur by rt.settingsFlow.collectAsState()
-    val automaticAudioMethod by rt.automaticAudioMethod.collectAsState()
     var phasePage by remember { mutableStateOf(PhaseOnePage.HOME) }
     var selectedCustomerId by remember { mutableStateOf<String?>(null) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -277,11 +277,32 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
         }
         SettingsSection(rt, sg)
         if (sg == SettingsGroup.WHATSAPP) WhatsAppSettingsSection(rt)
-        if (sg == SettingsGroup.VOICEMAIL) VoicemailSettingsSection(rt)
+        if (sg == SettingsGroup.VOICEMAIL) { VoicemailSettingsSection(rt); VoicemailMenuSection(rt) }
         if (sg == SettingsGroup.ADVANCED) {
+        Section(t("حالة صوت المكالمة", "Call audio status")) {
+            val p = h.privileged
+            AdvancedDiagnostics.capabilityLines(
+                p?.get(HealthKeys.DIRECT_AUDIO),
+                p?.get(HealthKeys.REDIRECT_AUDIO),
+                p?.get(HealthKeys.LOCAL_SUPPRESSION),
+            ).forEach { Text(it) }
+            Text(t("Выбранный способ: ", "Selected method: ") + AdvancedDiagnostics.methodName(cur.audioMethod))
+            Text(if (p == null) t("Помощник не подключён: проверьте Shizuku.", "Helper not connected: check Shizuku.")
+                else t("Помощник подключён.", "Helper connected."),
+                style = MaterialTheme.typography.bodySmall)
+        }
         Section(t("سجل تشغيل التطبيق", "Application log")) {
             val context = LocalContext.current
-            val logText = log.joinToString("\n")
+            var logFilter by remember { mutableStateOf(LogFilter.ALL) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(LogFilter.ALL to t("الكل", "All"), LogFilter.AUDIO to t("الصوت", "Audio"), LogFilter.PROBLEMS to t("المشاكل", "Problems")).forEach { (f, label) ->
+                    if (logFilter == f) Button(onClick = { logFilter = f }) { Text(label) }
+                    else OutlinedButton(onClick = { logFilter = f }) { Text(label) }
+                }
+            }
+            val shownLog = AdvancedDiagnostics.filter(log, logFilter)
+            val logText = shownLog.joinToString("\n")
+            val callReport = AdvancedDiagnostics.lastCallReport(log).joinToString("\n")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -296,8 +317,35 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                     context.startActivity(Intent.createChooser(send, t("مشاركة سجل التشغيل", "Share application log")))
                 }, enabled = log.isNotEmpty()) { Text(t("مشاركة السجل", "Share log")) }
             }
-            Text(log.takeLast(60).reversed().joinToString("\n"), fontFamily = FontFamily.Monospace,
+            OutlinedButton(onClick = {
+                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Voicx last call report", callReport))
+            }, enabled = callReport.isNotEmpty()) { Text(t("نسخ تقرير آخر مكالمة", "Copy last call report")) }
+            Text(shownLog.takeLast(60).reversed().joinToString("\n"), fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp, lineHeight = 14.sp)
+        }
+        Section(t("ضبط محرك الصوت", "Voice engine tuning")) {
+            var barge by remember(cur.voiceBargeInFrames) { mutableStateOf(cur.voiceBargeInFrames.toFloat()) }
+            var echo by remember(cur.voiceEchoGuardPercent) { mutableStateOf(cur.voiceEchoGuardPercent.toFloat()) }
+            Text(t("حساسية المقاطعة: ${(barge.toInt() * 20)} مللي ثانية من كلام المتصل توقف رد الذكاء الاصطناعي",
+                "Interrupt sensitivity: ${barge.toInt() * 20} ms of caller speech stops the reply"))
+            Slider(value = barge, onValueChange = { barge = it.roundToInt().toFloat() }, valueRange = 2f..8f, steps = 5,
+                onValueChangeFinished = { rt.setVoiceTuning(barge.toInt(), echo.toInt()) })
+            Text(t("أقل = أسرع مقاطعة لكن أكثر عرضة لنقرات الخط. أكثر = أثبت.",
+                "Lower = faster interruption but more prone to line clicks. Higher = steadier."), style = MaterialTheme.typography.bodySmall)
+            Text(t("حماية الصدى: ${echo.toInt()}%${if (echo.toInt() == 0) " (متوقفة)" else ""}",
+                "Echo guard: ${echo.toInt()}%${if (echo.toInt() == 0) " (off)" else ""}"))
+            Slider(value = echo, onValueChange = { echo = it.roundToInt().toFloat() }, valueRange = 0f..30f,
+                onValueChangeFinished = { rt.setVoiceTuning(barge.toInt(), echo.toInt()) })
+            Text(t("يتجاهل صوتاً أضعف بكثير من صوت الرد الجاري تشغيله، أي صدى لا كلام. ارفعه إن قاطع الرد نفسه؛ أنزله أو أوقفه إن لم يقاطعك المتصل الهادئ.",
+                "Ignores audio far quieter than the reply being played, i.e. echo rather than speech. Raise it if the reply interrupts itself; lower or turn it off if a quiet caller cannot interrupt."),
+                style = MaterialTheme.typography.bodySmall)
+            Text(t("يُطبَّق من المكالمة التالية.", "Applies from the next call."), style = MaterialTheme.typography.bodySmall)
+            if (cur.autoAudioOverride > 0) {
+                Text(t("الوضع التلقائي يتذكر طريقة التقاط بديلة: ${AdvancedDiagnostics.methodName(cur.autoAudioOverride)}",
+                    "Automatic mode remembers a fallback capture method: ${AdvancedDiagnostics.methodName(cur.autoAudioOverride)}"))
+                OutlinedButton(onClick = { rt.resetAutoAudioOverride() }) { Text(t("مسح الطريقة المحفوظة", "Clear remembered method")) }
+            }
         }
         var advanced by remember { mutableStateOf(false) }
         OutlinedButton(onClick = { advanced = !advanced }) { Text(if (advanced) t("Скрыть доп. настройки", "Hide advanced settings") else t("Дополнительные настройки", "Advanced settings")) }
@@ -319,82 +367,20 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                     OutlinedButton(onClick = requestDialer, enabled = !h.dialerChangeRunning) { Text(t("Стать звонилкой по умолчанию", "Become default dialer")) }
                 }
                 OutlinedButton(onClick = chooseDialer, enabled = !h.dialerChangeRunning) { Text(t("Выбрать звонилку в настройках", "Choose dialer in Settings")) }
-                val directAudioReady = h.privileged?.get(HealthKeys.DIRECT_AUDIO)
-                val redirectAudioReady = h.privileged?.get(HealthKeys.REDIRECT_AUDIO)
-                Choice(t("Источник звука SIM-звонка", "SIM call audio source"), listOf(AudioMethod.AUTO, AudioMethod.LEGACY, AudioMethod.OFFICIAL), cur.audioMethod,
-                    { when (it) { AudioMethod.AUTO -> "AUTO"; AudioMethod.LEGACY -> "DIRECT"; else -> "OFFICIAL" } },
+                Choice(t("Способ захвата звука", "Cellular audio"), listOf(AudioMethod.AUTO, AudioMethod.LEGACY, AudioMethod.OFFICIAL), cur.audioMethod,
+                    { when (it) { AudioMethod.AUTO -> t("Авто", "Automatic"); AudioMethod.LEGACY -> t("Прямой тракт", "Direct telephony"); else -> t("Переадресация", "Call redirection") } },
                     enabled = { it != AudioMethod.OFFICIAL || Build.VERSION.SDK_INT >= 33 }, info = "audio_method") {
                     rt.applySettings(cur.copy(audioMethod = it))
                 }
-                val audioMethodExplanation = when (currentUiLang) {
-                    UiLang.AR -> when (cur.audioMethod) {
-                        AudioMethod.AUTO -> "AUTO يجرب OFFICIAL أولاً ثم يعود إلى DIRECT إذا تعذر فتحه. راقب method= في ملخص tap لمعرفة المسار الذي استُخدم فعلياً."
-                        AudioMethod.LEGACY -> "DIRECT يقرأ VOICE_DOWNLINK مباشرةً. راقب method= وrawProbeNonZero وdownPeak في ملخص tap."
-                        else -> "OFFICIAL يستخدم مسار إعادة توجيه صوت المكالمة في Android. راقب method= في ملخص tap للتأكد من أنه فُتح فعلياً."
-                    }
-                    UiLang.EN -> when (cur.audioMethod) {
-                        AudioMethod.AUTO -> "AUTO tries OFFICIAL first, then falls back to DIRECT if it cannot open. Check method= in the tap summary to see what actually ran."
-                        AudioMethod.LEGACY -> "DIRECT reads VOICE_DOWNLINK. Check method=, rawProbeNonZero, and downPeak in the tap summary."
-                        else -> "OFFICIAL uses Android call-audio redirection. Check method= in the tap summary to confirm it opened."
-                    }
-                    UiLang.RU -> when (cur.audioMethod) {
-                        AudioMethod.AUTO -> "AUTO сначала пробует OFFICIAL, затем переходит на DIRECT, если открыть его не удалось. Фактический путь смотри в method= в сводке tap."
-                        AudioMethod.LEGACY -> "DIRECT читает VOICE_DOWNLINK. Проверь method=, rawProbeNonZero и downPeak в сводке tap."
-                        else -> "OFFICIAL использует перенаправление аудио звонка Android. Проверь method= в сводке tap, чтобы убедиться, что путь открылся."
-                    }
-                }
-                Text(audioMethodExplanation, style = MaterialTheme.typography.bodySmall)
-                val availableLabel = when (currentUiLang) {
-                    UiLang.AR -> Triple("متاح", "غير متاح", "غير معروف")
-                    UiLang.EN -> Triple("available", "unavailable", "unknown")
-                    UiLang.RU -> Triple("доступен", "недоступен", "неизвестно")
-                }
-                val directStatus = when (directAudioReady) {
-                    true -> availableLabel.first
-                    false -> availableLabel.second
-                    null -> availableLabel.third
-                }
-                val redirectStatus = when (redirectAudioReady) {
-                    true -> availableLabel.first
-                    false -> availableLabel.second
-                    null -> availableLabel.third
-                }
-                val routeCheck = when (currentUiLang) {
-                    UiLang.AR -> "فحص مسبق فقط — DIRECT: $directStatus · OFFICIAL: $redirectStatus. الجاهزية لا تثبت أن عينات صوت فعلية وصلت."
-                    UiLang.EN -> "Preflight only — DIRECT: $directStatus · OFFICIAL: $redirectStatus. Readiness does not prove that audio samples arrived."
-                    UiLang.RU -> "Только предварительная проверка — DIRECT: $directStatus · OFFICIAL: $redirectStatus. Готовность не доказывает поступление аудиосэмплов."
-                }
-                Text(routeCheck, style = MaterialTheme.typography.bodySmall)
-                Toggle(
-                    t("Адаптивное переключение аудио", "Adaptive audio fallback"),
-                    cur.adaptiveAudioFallbackEnabled,
-                    { rt.setAdaptiveAudioFallback(it) },
-                ) {
-                    when (currentUiLang) {
-                        UiLang.AR -> "في وضع AUTO، إذا رُصدت عينات صفرية تماماً لمدة 3 ثوانٍ أثناء مكالمة Gemini، سيجرب المكالمة التالية مساراً آخر. لا يغيّر الاختيار اليدوي."
-                        UiLang.EN -> "In AUTO, 3 seconds of exact digital silence during a Gemini call makes the next call try the alternate path. Manual selections are never changed."
-                        UiLang.RU -> "В режиме AUTO три секунды цифровых нулей во время звонка Gemini заставят следующий звонок проверить другой тракт. Ручной выбор не меняется."
-                    }
-                }
-                if (automaticAudioMethod != null) {
-                    val learnedMethod = if (automaticAudioMethod == AudioMethod.LEGACY) "DIRECT" else "OFFICIAL"
-                    Text(
-                        when (currentUiLang) {
-                            UiLang.AR -> "تعلّم AUTO أن المسار السابق صامت؛ سيستخدم $learnedMethod مؤقتاً في المكالمات التالية."
-                            UiLang.EN -> "AUTO detected a silent capture; $learnedMethod will be tried temporarily on subsequent calls."
-                            UiLang.RU -> "AUTO обнаружил тишину захвата; следующие вызовы временно попробуют $learnedMethod."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    OutlinedButton(onClick = { rt.resetAdaptiveAudioFallback() }) {
-                        Text(t("Сбросить выбор AUTO", "Reset AUTO fallback"))
-                    }
-                }
-                val audioContext = LocalContext.current
-                OutlinedButton(onClick = {
-                    val clipboard = audioContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Voicx audio diagnostics", rt.statusReport()))
-                }) { Text(t("Скопировать диагностику аудио", "Copy audio diagnostics")) }
+                Text(t("★ Если звонок соединился, но никого не слышно — переключай именно этот параметр (подробно в ⓘ).",
+                        "★ If a call connects but nobody is heard, switch this very setting (details in ⓘ)."),
+                    style = MaterialTheme.typography.bodySmall)
+                Text(t("Авто: если звонок захватил только цифровую тишину, следующий авто-звонок сам попробует другой способ. Не зависит от переключателя динамика ниже.",
+                        "Automatic: if a call captured only digital silence, the next automatic call switches to the other method by itself. Independent of the speaker switch below."),
+                    style = MaterialTheme.typography.bodySmall)
+                Text(t("Глушение динамика влияет только на телефон; звук к Gemini и от него не меняется.",
+                        "Muting the handset speaker only affects this phone; audio to and from Gemini is unchanged."),
+                    style = MaterialTheme.typography.bodySmall)
                 Toggle(t("Глушить динамик шлюза", "Mute local call output"), cur.muteEarpiece, { rt.setMuteEarpiece(it) }, info = "mute_earpiece") {
                     val backendAvailable = when (cur.audioMethod) {
                         AudioMethod.LEGACY -> h.privileged?.get(HealthKeys.DIRECT_AUDIO) == true
@@ -1119,8 +1105,8 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
         Field(t("Добавочный номер сотрудника (внешняя АТС)", "Employee extension (external PBX)"), humanHandoffTarget) { humanHandoffTarget = it }
         Text(if (serverMode) t("Встроенный SIP-сервер переводит звонок на единственный зарегистрированный софтфон. Для отдельных добавочных номеров сотрудников переключите режим на внешнюю АТС.",
             "Built-in SIP server mode transfers to the single registered softphone. Use external PBX mode to reach distinct employee extensions.")
-        else t("Укажите добавочный номер или SIP URI сотрудника. Его использует передача от Gemini и голосового меню; при отсутствии ответа исходный сервис остаётся на линии.",
-            "Enter the employee extension or SIP URI. Gemini and the voicemail menu use this SIP target; if unanswered, the original service stays connected."), style = MaterialTheme.typography.bodySmall)
+        else t("Укажите добавочный номер или SIP URI сотрудника. Клиент остаётся с Gemini, пока сотрудник не ответит; если он не ответит, разговор вернётся к ИИ.",
+            "Enter the employee extension or SIP URI. The caller stays with Gemini until the employee answers; if unanswered, the AI call is restored."), style = MaterialTheme.typography.bodySmall)
         Field(t("Префиксы для исходящих (через запятую, пусто = любой)", "Allowed dial-out prefixes (comma separated, empty = any)"), prefixes, info = "prefixes") { prefixes = it }
         Choice(t("Второй звонок при занятости", "Second call while busy"), BusyPolicy.entries, busy,
             { when (it) { BusyPolicy.REJECT -> t("Отклонять", "Reject"); BusyPolicy.IGNORE -> t("Отдать звонилке", "Leave to phone") } }, info = "busy") {

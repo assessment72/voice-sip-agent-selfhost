@@ -8,32 +8,37 @@ import io.github.sparkcyf.voicesipagent.telephony.CallAudioOpener
 import io.github.sparkcyf.voicesipagent.voice.PcmFormat
 
 /** Glue: the telephony layer's audio source, backed by the Shizuku shell service. */
-class PrivilegedAudioOpener internal constructor(
+class PrivilegedAudioOpener(
     private val shizuku: ShizukuConnector,
     private val method: () -> Int,
     private val muteEarpiece: () -> Boolean,
     private val format: () -> PcmFormat,
     private val createPort: (ParcelFileDescriptor, PcmFormat, (String) -> Unit) -> PcmSocketPort = ::PcmSocketPort,
-    private val adaptiveFallback: AutoAudioMethodFallback? = null,
+    /** Backend remembered from an earlier dead capture (1 or 2), or null. */
+    initialAutoOverride: Int? = null,
+    private val saveAutoOverride: (Int?) -> Unit = {},
 ) : CallAudioOpener {
     private val lock = Any()
     private var generation = 0L
+    private val fallback = AutoAudioMethodFallback(
+        { android.os.Build.VERSION.SDK_INT >= 33 },
+        initialAutoOverride,
+        saveAutoOverride,
+    )
 
     init {
-        if (adaptiveFallback != null) {
-            AudioCaptureHealth.listener = {
-                val selected = method()
-                adaptiveFallback.onCaptureDead(selected)
-                AppLog.w("capture dead; next automatic call uses method=${adaptiveFallback.effective(selected)}")
-            }
+        // A call that captured only digital zeros makes the next Automatic call try the other backend.
+        AudioCaptureHealth.listener = {
+            val selected = method()
+            fallback.onCaptureDead(selected)
+            AppLog.w("capture dead; next automatic call uses method=${fallback.effective(selected)}")
         }
     }
 
     override fun open(onLost: (String) -> Unit): CallAudioHandle = synchronized(lock) {
         val svc = shizuku.service ?: error("privileged service not connected (${shizuku.state})")
         val pcm = format()
-        val configuredMethod = method()
-        val selectedMethod = adaptiveFallback?.effective(configuredMethod) ?: configuredMethod
+        val selectedMethod = fallback.effective(method())
         // This flag controls only the gateway handset speaker. The PCM port is opened and
         // bridged independently, so local muting must not mute SIP↔SIM capture or media delivery.
         val suppressLocal = muteEarpiece()

@@ -7,51 +7,46 @@ import org.junit.Test
 
 class AutoAudioMethodFallbackTest {
     @Test fun automaticStaysAutomaticUntilCaptureIsReportedDead() {
-        val fallback = AutoAudioMethodFallback(enabled = { true }, officialSupported = { true })
-        assertEquals(AudioMethod.AUTO, fallback.effective(AudioMethod.AUTO))
-        fallback.onCaptureDead(AudioMethod.AUTO)
-        assertEquals(AudioMethod.LEGACY, fallback.effective(AudioMethod.AUTO))
+        val f = AutoAudioMethodFallback({ true })
+        assertEquals(AudioMethod.AUTO, f.effective(AudioMethod.AUTO))
     }
 
     @Test fun deadCaptureAlternatesBackendsInAutomaticMode() {
-        val fallback = AutoAudioMethodFallback(enabled = { true }, officialSupported = { true })
-        fallback.onCaptureDead(AudioMethod.AUTO)
-        assertEquals(AudioMethod.LEGACY, fallback.effective(AudioMethod.AUTO))
-        fallback.onCaptureDead(AudioMethod.AUTO)
-        assertEquals(AudioMethod.OFFICIAL, fallback.effective(AudioMethod.AUTO))
-        fallback.onCaptureDead(AudioMethod.AUTO)
-        assertEquals(AudioMethod.LEGACY, fallback.effective(AudioMethod.AUTO))
+        val f = AutoAudioMethodFallback({ true })
+        f.onCaptureDead(AudioMethod.AUTO)
+        assertEquals(AudioMethod.LEGACY, f.effective(AudioMethod.AUTO))
+        f.onCaptureDead(AudioMethod.AUTO)
+        assertEquals(AudioMethod.OFFICIAL, f.effective(AudioMethod.AUTO))
+        f.onCaptureDead(AudioMethod.AUTO)
+        assertEquals(AudioMethod.LEGACY, f.effective(AudioMethod.AUTO))
     }
 
     @Test fun explicitChoiceIsNeverOverridden() {
-        val fallback = AutoAudioMethodFallback(enabled = { true }, officialSupported = { true })
-        fallback.onCaptureDead(AudioMethod.OFFICIAL)
-        assertNull(fallback.current)
-        assertEquals(AudioMethod.OFFICIAL, fallback.effective(AudioMethod.OFFICIAL))
-        assertEquals(AudioMethod.LEGACY, fallback.effective(AudioMethod.LEGACY))
+        val f = AutoAudioMethodFallback({ true })
+        f.onCaptureDead(AudioMethod.OFFICIAL)
+        assertNull(f.current)
+        assertEquals(AudioMethod.OFFICIAL, f.effective(AudioMethod.OFFICIAL))
+        assertEquals(AudioMethod.LEGACY, f.effective(AudioMethod.LEGACY))
     }
 
-    @Test fun disabledOptionDoesNotLearnOrOverride() {
-        var enabled = false
-        val fallback = AutoAudioMethodFallback(enabled = { enabled }, officialSupported = { true })
-        fallback.onCaptureDead(AudioMethod.AUTO)
-        assertNull(fallback.current)
-        enabled = true
-        assertEquals(AudioMethod.AUTO, fallback.effective(AudioMethod.AUTO))
+    @Test fun rememberedChoiceIsRestoredAndChangesArePersisted() {
+        val saved = mutableListOf<Int?>()
+        val f = AutoAudioMethodFallback({ true }, initial = AudioMethod.LEGACY, onChange = { saved += it })
+        assertEquals(AudioMethod.LEGACY, f.effective(AudioMethod.AUTO))
+        f.onCaptureDead(AudioMethod.AUTO)
+        assertEquals(listOf<Int?>(AudioMethod.OFFICIAL), saved)
+        f.reset()
+        assertEquals(listOf<Int?>(AudioMethod.OFFICIAL, null), saved)
+        assertEquals(AudioMethod.AUTO, f.effective(AudioMethod.AUTO))
     }
 
-    @Test fun resetReturnsAutomaticModeToDefault() {
-        val fallback = AutoAudioMethodFallback(enabled = { true }, officialSupported = { true })
-        fallback.onCaptureDead(AudioMethod.AUTO)
-        fallback.reset()
-        assertNull(fallback.current)
-        assertEquals(AudioMethod.AUTO, fallback.effective(AudioMethod.AUTO))
+    @Test fun invalidStoredValueIsIgnored() {
+        assertEquals(AudioMethod.AUTO, AutoAudioMethodFallback({ true }, initial = 7).effective(AudioMethod.AUTO))
     }
 
-    @Test fun unsupportedOfficialBackendDoesNotInventAnAlternative() {
-        val fallback = AutoAudioMethodFallback(enabled = { true }, officialSupported = { false })
-        fallback.onCaptureDead(AudioMethod.AUTO)
-        assertNull(fallback.current)
-        assertEquals(AudioMethod.AUTO, fallback.effective(AudioMethod.AUTO))
+    @Test fun noFallbackWhenOfficialRedirectionIsUnsupported() {
+        val f = AutoAudioMethodFallback({ false })
+        f.onCaptureDead(AudioMethod.AUTO)
+        assertEquals(AudioMethod.AUTO, f.effective(AudioMethod.AUTO))
     }
 }

@@ -1,7 +1,5 @@
 package io.github.sparkcyf.voicesipagent.app
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
@@ -36,7 +34,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -888,7 +885,6 @@ private fun CallsPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
 
 @Composable
 private fun CallCard(item: CallHistoryEntry, onDetails: (() -> Unit)? = null, onCustomer: (() -> Unit)? = null) {
-    val context = LocalContext.current
     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(when (item.source) { "sip" -> "مكالمة SIP"; "ai" -> "مكالمة الذكاء الاصطناعي"; else -> "مصدر المكالمة غير محدد" }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         Text(item.name.ifBlank { item.phone.ifBlank { "مكالمة" } }, style = MaterialTheme.typography.titleMedium)
@@ -897,9 +893,6 @@ private fun CallCard(item: CallHistoryEntry, onDetails: (() -> Unit)? = null, on
         if (item.direction.isNotBlank()) Text("الاتجاه: ${item.direction}")
         if (item.startedAt > 0) Text("بدأت: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(item.startedAt))}", style = MaterialTheme.typography.bodySmall)
         if (item.inputText.isNotBlank()) Text("ملخص العميل: ${item.inputText.take(250)}", style = MaterialTheme.typography.bodySmall)
-        if (item.phone.isNotBlank()) TextButton(onClick = {
-            runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", item.phone, null))) }
-        }) { Text("فتح تطبيق الاتصال") }
         if (onDetails != null) TextButton(onClick = onDetails) { Text("تفاصيل وتحليل المكالمة") }
         if (onCustomer != null && item.phone.isNotBlank()) TextButton(onClick = onCustomer) { Text("فتح ملف العميل") }
     } }

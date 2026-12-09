@@ -111,13 +111,6 @@ class GatewayRuntime private constructor(context: Context) {
     private val _settings = MutableStateFlow(settingsStore.load())
     val settingsFlow: StateFlow<GatewaySettings> = _settings
     val settings: GatewaySettings get() = _settings.value
-    private val _automaticAudioMethod = MutableStateFlow<Int?>(null)
-    val automaticAudioMethod: StateFlow<Int?> = _automaticAudioMethod
-    private val adaptiveAudioFallback = AutoAudioMethodFallback(
-        enabled = { settings.adaptiveAudioFallbackEnabled },
-        officialSupported = { Build.VERSION.SDK_INT >= 33 },
-        onMethodChanged = { _automaticAudioMethod.value = it },
-    )
     private val firebaseStore = VoicxFirebaseStore(app)
     private val customers = VoicxCustomerRepository(firebaseStore)
     private val customerOutreach = CustomerOutreachCoordinator(app, customers, { settings }) { AppLog.i(it) }
@@ -141,8 +134,13 @@ class GatewayRuntime private constructor(context: Context) {
     private fun audioFormat() = PcmFormat.NARROWBAND
 
     val cellular = CellularEndpoint(app,
-        PrivilegedAudioOpener(shizuku, { settings.audioMethod }, { settings.muteEarpiece }, ::audioFormat,
-            adaptiveFallback = adaptiveAudioFallback),
+        PrivilegedAudioOpener(
+            shizuku, { settings.audioMethod }, { settings.muteEarpiece }, ::audioFormat,
+            initialAutoOverride = settings.autoAudioOverride.takeIf { it > 0 },
+            saveAutoOverride = { value ->
+                worker.execute { settingsStore.save(settings.copy(autoAudioOverride = value ?: -1).also { _settings.value = it }) }
+            },
+        ),
         logger = { AppLog.i(it) },
     )
     private val gemini = GeminiAiEndpoint(
@@ -337,6 +335,7 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     init {
+        VoiceTuningSource.provider = { VoiceTuning(settings.voiceBargeInFrames, settings.voiceEchoGuardPercent) }
         gemini.onHandoffRequested = {
             val employeeEndpoint: CallEndpoint? = sip
             val destination = settings.humanHandoffTarget.trim().ifBlank {
@@ -917,34 +916,55 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     private fun newVoicemail() = VoicemailEndpoint(
-        greeting = {
-            val menuAvailable = voicemailMenuAvailable(settings)
-            VoicemailStore.greeting(app, audioFormat().sampleRate, menu = menuAvailable)
-        },
+        greeting = { VoicemailStore.greeting(app, audioFormat().sampleRate) },
         // Runs on the call thread; file and network work moves to the worker.
         onMessage = { message -> worker.execute { storeVoicemail(message) } },
         answerDelayMs = settings.voicemailAnswerDelaySeconds * 1000L,
         format = audioFormat(),
-        menuDigit = { if (voicemailMenuAvailable(settings)) settings.voicemailMenuDigit.singleOrNull() else null },
-        onMenuSelection = { digit ->
-            val current = settings
-            val endpoint = sip
-            val target = employeeSipTarget(current)
-            if (digit == current.voicemailMenuDigit.singleOrNull() && voicemailMenuAvailable(current) &&
-                endpoint != null && target.isNotBlank()) {
-                bridge?.handoffTo(endpoint, target) == true
-            } else false
-        },
+        // Runs on the media thread: hand off immediately and do the work on the runtime worker.
+        onDigit = { digit -> worker.execute { handleVoicemailDigit(digit) } },
     )
 
-    private fun employeeSipTarget(s: GatewaySettings): String = s.humanHandoffTarget.trim().ifBlank {
-        if (s.serverMode) "employee" else ""
+    /** A caller pressed a key during voicemail: transfer to the matching employee over SIP, if one is set. */
+    private fun handleVoicemailDigit(digit: Char) {
+        if (!settings.voicemailEnabled || !settings.voicemailMenuEnabled) return
+        val employee = VoicemailMenu.find(settings.voicemailEmployees, digit) ?: return
+        val sipEndpoint: CallEndpoint? = sip
+        if (sipEndpoint == null || !sipEndpoint.status.ready) {
+            AppLog.w("voicemail menu: key pressed but SIP is not ready; caller stays in voicemail")
+            return
+        }
+        // handoffTo keeps the caller in voicemail until the employee answers and restores it if nobody does.
+        val started = bridge?.handoffTo(sipEndpoint, employee.sipTarget) == true
+        AppLog.i("voicemail menu: key $digit -> transfer started=$started")
     }
 
-    private fun voicemailMenuAvailable(s: GatewaySettings): Boolean {
-        val target = employeeSipTarget(s)
-        return s.voicemailMenuEnabled && s.voicemailMenuDigit.singleOrNull()?.let { it in '0'..'9' } == true &&
-            target.isNotBlank() && sip?.status?.ready == true && VoicemailStore.menuGreetingFile(app).isFile
+    /** Saves the key-press menu and regenerates the greeting so it announces the current employees. */
+    fun saveVoicemailMenu(enabled: Boolean, employees: List<VoicemailEmployee>, callback: (String) -> Unit = {}) = worker.execute {
+        val clean = VoicemailMenu.normalize(employees)
+        val updated = settings.copy(voicemailMenuEnabled = enabled && clean.isNotEmpty(), voicemailEmployees = clean)
+        settingsStore.save(updated); _settings.value = updated
+        generateGreeting(spokenGreeting(updated)) { message ->
+            callback(if (enabled && clean.isEmpty()) "أضف موظفاً واحداً على الأقل لتفعيل القائمة. $message" else message)
+        }
+    }
+
+    private fun spokenGreeting(s: GatewaySettings) =
+        VoicemailMenu.spokenGreeting(s.voicemailGreeting, s.voicemailMenuEnabled, s.voicemailEmployees)
+
+    /** Read at the start of each call. */
+    fun setVoiceTuning(bargeInFrames: Int, echoGuardPercent: Int) = worker.execute {
+        val updated = settings.copy(
+            voiceBargeInFrames = bargeInFrames.coerceIn(VoiceTuning.MIN_BARGE_IN_FRAMES, VoiceTuning.MAX_BARGE_IN_FRAMES),
+            voiceEchoGuardPercent = echoGuardPercent.coerceIn(0, VoiceTuning.MAX_ECHO_PERCENT),
+        )
+        settingsStore.save(updated); _settings.value = updated
+        AppLog.i("voice tuning: bargeInFrames=${updated.voiceBargeInFrames} echoGuard=${updated.voiceEchoGuardPercent}% (from next call)")
+    }
+
+    fun resetAutoAudioOverride() = worker.execute {
+        settingsStore.save(settings.copy(autoAudioOverride = -1).also { _settings.value = it })
+        AppLog.i("automatic audio method memory cleared (applies after app restart)")
     }
 
     private fun storeVoicemail(message: VoicemailMessage) {
@@ -975,14 +995,7 @@ class GatewayRuntime private constructor(context: Context) {
         val updated = settings.copy(voicemailEnabled = on, aiAutoAnswer = settings.aiAutoAnswer && !on)
         settingsStore.save(updated); _settings.value = updated
         AppLog.i("voicemail ${if (on) "ON" else "OFF"}")
-        if (on && !VoicemailStore.greetingFile(app).isFile) {
-            generateGreeting(updated.voicemailGreeting) { result ->
-                AppLog.i("voicemail greeting: $result")
-                if (updated.voicemailMenuEnabled) generateMenuGreeting(updated) { AppLog.i("voicemail menu: $it") }
-            }
-        } else if (on && updated.voicemailMenuEnabled && !VoicemailStore.menuGreetingFile(app).isFile) {
-            generateMenuGreeting(updated) { AppLog.i("voicemail menu: $it") }
-        }
+        if (on && !VoicemailStore.greetingFile(app).isFile) generateGreeting(spokenGreeting(updated)) { AppLog.i("voicemail greeting: $it") }
         rebuildBridge()
         updateReadiness()
     }
@@ -992,71 +1005,13 @@ class GatewayRuntime private constructor(context: Context) {
             voicemailGreeting = greeting.trim().ifBlank { DEFAULT_VOICEMAIL_GREETING }.take(600),
             voicemailAnswerDelaySeconds = delaySeconds.coerceIn(1, 30),
         )
-        if (updated.voicemailMenuEnabled && updated.voicemailGreeting != settings.voicemailGreeting) {
-            VoicemailStore.menuGreetingFile(app).delete()
-        }
         val delayChanged = updated.voicemailAnswerDelaySeconds != settings.voicemailAnswerDelaySeconds
         settingsStore.save(updated); _settings.value = updated
         // The delay is read when the bridge is built; never rebuild under a live call.
         if (delayChanged && updated.voicemailEnabled) {
             if (hasActiveWork()) voicemailPending = voicemailPending ?: true else rebuildBridge()
         }
-        generateGreeting(updated.voicemailGreeting) { greetingResult ->
-            if (updated.voicemailMenuEnabled) {
-                generateMenuGreeting(updated) { menuResult ->
-                    val disabled = !VoicemailStore.menuGreetingFile(app).isFile && disableMenuIfUnchanged(updated)
-                    callback(if (disabled) "$greetingResult $menuResult تم إيقاف القائمة لعدم توفر صوت التعليمات." else "$greetingResult $menuResult")
-                }
-            } else callback(greetingResult)
-        }
-    }
-
-    fun saveVoicemailMenuSettings(enabled: Boolean, digitText: String, prompt: String, callback: (String) -> Unit = {}) = worker.execute {
-        val digit = digitText.trim().singleOrNull()?.takeIf { it in '0'..'9' }
-            ?: if (!enabled) settings.voicemailMenuDigit.singleOrNull()?.takeIf { it in '0'..'9' } ?: '1' else null
-        if (digit == null) {
-            callback("اختر رقماً واحداً من 0 إلى 9.")
-            return@execute
-        }
-        val current = settings
-        if (enabled && employeeSipTarget(current).isBlank()) {
-            callback("حدّد وجهة الموظف في إعدادات SIP أولاً.")
-            return@execute
-        }
-        if (enabled) VoicemailStore.menuGreetingFile(app).delete()
-        val updated = current.copy(
-            voicemailMenuEnabled = enabled,
-            voicemailMenuDigit = digit.toString(),
-            voicemailMenuPrompt = prompt.trim().ifBlank { DEFAULT_VOICEMAIL_MENU_PROMPT }.take(600),
-        )
-        settingsStore.save(updated)
-        _settings.value = updated
-        if (enabled) {
-            generateMenuGreeting(updated) { result ->
-                val disabled = !VoicemailStore.menuGreetingFile(app).isFile && disableMenuIfUnchanged(updated)
-                callback(if (disabled) "$result تم إيقاف القائمة لأن ملف الصوت لم يُنشأ." else result)
-            }
-        } else callback("تم حفظ إعدادات القائمة الصوتية.")
-    }
-
-    private fun generateMenuGreeting(s: GatewaySettings, done: (String) -> Unit) {
-        val digit = s.voicemailMenuDigit.singleOrNull()?.takeIf { it in '0'..'9' } ?: '1'
-        val instruction = s.voicemailMenuPrompt.trim().ifBlank { DEFAULT_VOICEMAIL_MENU_PROMPT }
-        val keyedInstruction = if ("{digit}" in instruction) instruction.replace("{digit}", digit.toString())
-            else "$instruction للتواصل مع الموظف اضغط الرقم $digit."
-        val fullText = listOf(s.voicemailGreeting.trim(), keyedInstruction).filter { it.isNotBlank() }.joinToString(". ")
-        runCatching { VoicemailGreeting.generateMenu(app, fullText, done) }
-            .onFailure { AppLog.w("could not generate voicemail menu", it); done("فشل تجهيز تعليمات القائمة الصوتية.") }
-    }
-
-    private fun disableMenuIfUnchanged(expected: GatewaySettings): Boolean {
-        val current = settings
-        if (!current.voicemailMenuEnabled || current.voicemailGreeting != expected.voicemailGreeting ||
-            current.voicemailMenuDigit != expected.voicemailMenuDigit || current.voicemailMenuPrompt != expected.voicemailMenuPrompt) return false
-        val disabled = current.copy(voicemailMenuEnabled = false)
-        settingsStore.save(disabled)
-        _settings.value = disabled
-        return true
+        generateGreeting(spokenGreeting(updated), callback)
     }
 
     private fun generateGreeting(text: String, done: (String) -> Unit) {
@@ -1672,8 +1627,6 @@ class GatewayRuntime private constructor(context: Context) {
     }
     fun localCustomerMessages(customerId: String, limit: Int = 50): List<CustomerMessageEntry> =
         runCatching { customers.listCustomerMessages(customerId, limit) }.getOrDefault(emptyList())
-    fun localRecentMessages(limit: Int = 100): List<CustomerMessageEntry> =
-        runCatching { customers.listRecentCustomerMessages(limit) }.getOrDefault(emptyList())
     fun localDatabaseSchedules(): String = runCatching {
         val calls = customers.listSchedules(10).joinToString("\n") { "اتصال | ${it.phone} | ${it.runAt} | ${it.status} | ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)}" }
         val sms = customers.listSmsSchedules(10).joinToString("\n") { "SMS | ${it.phone} | ${it.runAt} | ${it.status} | ${ScheduleCommandParser.recurrenceDescription(it.recurrence, it.recurrenceUntil)}" }
@@ -2191,16 +2144,12 @@ class GatewayRuntime private constructor(context: Context) {
             return@execute
         }
         val old = settings
-        if (old.audioMethod != new.audioMethod || (old.adaptiveAudioFallbackEnabled && !new.adaptiveAudioFallbackEnabled)) {
-            adaptiveAudioFallback.reset()
-        }
         settingsStore.save(new)
         _settings.value = new
         AppLog.i("settings saved ($new)")
         val platformOnly = old.copy(audioMethod = new.audioMethod, callAccess = new.callAccess,
             muteEarpiece = new.muteEarpiece, sipDebugLog = new.sipDebugLog,
-            keepDefaultDialer = new.keepDefaultDialer,
-            adaptiveAudioFallbackEnabled = new.adaptiveAudioFallbackEnabled) == new
+            keepDefaultDialer = new.keepDefaultDialer) == new
         if (!platformOnly) { startSip(); rebuildBridge() }
         configureCallAccess()
         runSetup()
@@ -2217,19 +2166,6 @@ class GatewayRuntime private constructor(context: Context) {
     fun setMuteEarpiece(on: Boolean) = worker.execute {
         settingsStore.save(settings.copy(muteEarpiece = on).also { _settings.value = it })
         AppLog.i("earpiece mute ${if (on) "on" else "off"} (from next call)")
-    }
-
-    /** Enable/disable AUTO's per-process recovery after sustained digital-zero capture. */
-    fun setAdaptiveAudioFallback(on: Boolean) = worker.execute {
-        settingsStore.save(settings.copy(adaptiveAudioFallbackEnabled = on).also { _settings.value = it })
-        if (!on) adaptiveAudioFallback.reset()
-        AppLog.i("adaptive audio fallback ${if (on) "on" else "off"}")
-    }
-
-    /** Forget the temporarily learned route; AUTO will use its default policy on the next call. */
-    fun resetAdaptiveAudioFallback() = worker.execute {
-        adaptiveAudioFallback.reset()
-        AppLog.i("adaptive audio fallback reset")
     }
 
     /** UI-only preference; never touches SIP or the bridge. */

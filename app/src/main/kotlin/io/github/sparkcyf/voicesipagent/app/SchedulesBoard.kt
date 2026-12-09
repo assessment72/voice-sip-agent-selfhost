@@ -13,7 +13,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,7 +23,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,7 +45,6 @@ internal data class ScheduleItem(
     val recurrence: String,
     val note: String,
     val bucket: ScheduleBucket,
-    val message: String = "",
 ) {
     val cancellable: Boolean get() = bucket != ScheduleBucket.DONE && status != "running"
 }
@@ -91,7 +88,7 @@ internal object SchedulesBoardModel {
         val items = calls.map {
             ScheduleItem(it.id.orEmpty(), ScheduleKind.CALL, name(it.customerId, it.phone), it.phone, it.runAt, it.status, it.recurrence, it.note, bucketOf(it.status, it.runAt, nowMs, zone))
         } + sms.map {
-            ScheduleItem(it.id.orEmpty(), ScheduleKind.SMS, name(it.customerId, it.phone), it.phone, it.runAt, it.status, it.recurrence, it.note, bucketOf(it.status, it.runAt, nowMs, zone), it.message)
+            ScheduleItem(it.id.orEmpty(), ScheduleKind.SMS, name(it.customerId, it.phone), it.phone, it.runAt, it.status, it.recurrence, it.note, bucketOf(it.status, it.runAt, nowMs, zone))
         }
         val order = ScheduleBucket.values().associateWith { it.ordinal }
         return items.sortedWith(
@@ -110,18 +107,12 @@ internal object SchedulesBoardModel {
 
 @Composable
 internal fun SchedulesBoard(rt: GatewayRuntime, refreshKey: Int, onMessage: (String) -> Unit) {
-    val context = LocalContext.current
     var refresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var items by remember { mutableStateOf<List<ScheduleItem>>(emptyList()) }
     var error by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf<ScheduleBucket?>(null) }
     var pendingCancel by remember { mutableStateOf<ScheduleItem?>(null) }
-    var pendingEdit by remember { mutableStateOf<ScheduleItem?>(null) }
-    var editRunAt by remember { mutableStateOf<Long?>(null) }
-    var editMessage by remember { mutableStateOf("") }
-    var editNote by remember { mutableStateOf("") }
-    var savingEdit by remember { mutableStateOf(false) }
     var limit by remember(filter) { mutableIntStateOf(SchedulesBoardModel.PAGE_SIZE) }
     LaunchedEffect(rt, refresh, refreshKey) {
         loading = true
@@ -152,18 +143,7 @@ internal fun SchedulesBoard(rt: GatewayRuntime, refreshKey: Int, onMessage: (Str
                     Text("${item.phone} | ${ScheduleCommandParser.displayTime(item.runAt)}", style = MaterialTheme.typography.bodySmall)
                     Text("${item.bucket.label} · ${SchedulesBoardModel.statusLabel(item.status)} · ${SchedulesBoardModel.recurrenceLabel(item.recurrence)}", style = MaterialTheme.typography.bodySmall)
                     if (item.note.isNotBlank()) Text(ScheduleCommandParser.compactScheduleText(item.note), style = MaterialTheme.typography.bodySmall)
-                    if (item.kind == ScheduleKind.SMS && item.message.isNotBlank()) Text("الرسالة: ${ScheduleCommandParser.compactScheduleText(item.message, 180)}", style = MaterialTheme.typography.bodySmall)
-                    if (item.cancellable) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = {
-                                pendingEdit = item
-                                editRunAt = item.runAt
-                                editMessage = item.message
-                                editNote = item.note
-                            }) { Text("تعديل الموعد") }
-                            TextButton(onClick = { pendingCancel = item }) { Text("إلغاء الموعد") }
-                        }
-                    }
+                    if (item.cancellable) TextButton(onClick = { pendingCancel = item }) { Text("إلغاء الموعد") }
                 }
             }
         }
@@ -184,38 +164,6 @@ internal fun SchedulesBoard(rt: GatewayRuntime, refreshKey: Int, onMessage: (Str
                 }) { Text("نعم، ألغِ") }
             },
             dismissButton = { TextButton(onClick = { pendingCancel = null }) { Text("رجوع") } },
-        )
-    }
-    pendingEdit?.let { item ->
-        AlertDialog(
-            onDismissRequest = { if (!savingEdit) pendingEdit = null },
-            title = { Text("تعديل ${item.kind.label}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { choosePhaseTwoDateTime(context) { editRunAt = it } }) {
-                        Text("الموعد: ${phaseTwoDateLabel(editRunAt)}")
-                    }
-                    if (item.kind == ScheduleKind.SMS) {
-                        OutlinedTextField(editMessage, { editMessage = it }, label = { Text("نص الرسالة") }, minLines = 3)
-                    }
-                    OutlinedTextField(editNote, { editNote = it }, label = { Text("ملاحظة") }, minLines = 2)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !savingEdit && editRunAt != null && (item.kind != ScheduleKind.SMS || editMessage.isNotBlank()), onClick = {
-                    val at = editRunAt ?: return@TextButton
-                    savingEdit = true
-                    val done: (String) -> Unit = { result ->
-                        savingEdit = false
-                        pendingEdit = null
-                        onMessage(result)
-                        refresh++
-                    }
-                    if (item.kind == ScheduleKind.CALL) rt.editCallSchedule(item.id, at, editNote, done)
-                    else rt.editSmsSchedule(item.id, at, editMessage, editNote, done)
-                }) { Text(if (savingEdit) "جارٍ الحفظ…" else "حفظ التعديل") }
-            },
-            dismissButton = { TextButton(enabled = !savingEdit, onClick = { pendingEdit = null }) { Text("إلغاء") } },
         )
     }
 }
