@@ -574,8 +574,10 @@ internal class GeminiAiEndpoint(
             EngineClock.SYSTEM,
             RealtimeAudioConfig(
                 maxPlayoutFrames = MAX_PLAYOUT_FRAMES,
-                // A buffered reply is not lateness, so automatic mode keeps the natural rate.
+                // A buffered reply starts at the natural rate; the adaptive policy only speeds up
+                // when a material backlog forms, so normal speech remains unchanged.
                 playbackRate = if (automaticRateEnabled) 1.0 else speechRate().coerceIn(0.80f, 1.25f).toDouble(),
+                adaptivePlaybackRate = automaticRateEnabled,
                 prebufferFrames = 10, // 200 ms, waited for at most 400 ms
                 speechFramesToInterrupt = tuning.safeBargeInFrames, // default 60 ms, so a line click does not discard a whole reply
                 // The greeting is often pre-generated while the phone still rings; a quick "hello?" must not cut it.
@@ -876,12 +878,16 @@ ${context.salesInfo}
                                 val queued = client?.sendClientText(GeminiReconnectPolicy.resumeTurn()) == true
                                 AppLog.i("Gemini Live reconnected; resume turn queued=$queued")
                             } else {
-                                // The greeting never got out before the drop: send it now, exactly once.
-                                transition(LegState.CONNECTED); publishMedia(port); startOpeningTurn()
+                                // The media clock may still be stopped while the socket reconnects.
+                                // writeFrame() starts the greeting on the first real media frame.
+                                transition(LegState.CONNECTED); publishMedia(port)
                             }
                             transport.ready()
                         } else {
-                        transition(LegState.CONNECTED); publishMedia(port); startOpeningTurn(); transport.ready()
+                        // Do not start the greeting before the phone's media clock is pulling frames:
+                        // otherwise Gemini can fill the playout queue while the call is still ringing,
+                        // adding seconds of stale audio before the caller hears the first word.
+                        transition(LegState.CONNECTED); publishMedia(port); transport.ready()
                         }
                     }
                 },
