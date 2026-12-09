@@ -23,6 +23,13 @@ class GeminiReconnectPolicyTest {
         assertFalse(GeminiReconnectPolicy.shouldRetry("", 0))
     }
 
+    @Test fun firstConnectRetriesOnlyTransportFailures() {
+        assertTrue(GeminiReconnectPolicy.shouldRetryFirstConnect("WebSocket transport failed (UnknownHostException)", 0))
+        assertFalse(GeminiReconnectPolicy.shouldRetryFirstConnect("WebSocket transport failed (UnknownHostException)", GeminiReconnectPolicy.MAX_ATTEMPTS))
+        assertFalse(GeminiReconnectPolicy.shouldRetryFirstConnect("Gemini setup timeout: setupQueued=true", 0))
+        assertFalse(GeminiReconnectPolicy.shouldRetryFirstConnect("HTTP 403 PERMISSION_DENIED: key invalid", 0))
+    }
+
     @Test fun backoffGrowsAndStaysBounded() {
         assertEquals(1_000L, GeminiReconnectPolicy.backoffMs(1))
         assertEquals(2_000L, GeminiReconnectPolicy.backoffMs(2))

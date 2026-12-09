@@ -157,7 +157,7 @@ class CellularLeg internal constructor(
         stopMedia()
         call?.let { runCatching { it.unregisterCallback(callback) } }
         try {
-            if (transition(LegState.ENDED, cause)) endpoint.log("cell $id ended: $cause")
+            if (transition(LegState.ENDED, cause)) endpoint.log("cell $id ended: $cause" + (endCode?.let { " (telecom code=$it reason=${endReason.orEmpty()})" } ?: ""))
         } finally { endpoint.onLegEnded(this) }
     }
 

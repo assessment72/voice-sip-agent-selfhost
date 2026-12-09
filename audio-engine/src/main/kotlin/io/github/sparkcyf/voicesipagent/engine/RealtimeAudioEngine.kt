@@ -135,6 +135,7 @@ class RealtimeAudioEngine(
     private var outputFramesPlayed = 0L
     @Volatile private var effectivePlaybackRate = config.playbackRate
     private var localInterruptions = 0L
+    private var flushedFramesTotal = 0L
     private var latency = AudioLatencySnapshot()
     private var turnOpen = false
     private var playedInTurn = false
@@ -334,7 +335,7 @@ class RealtimeAudioEngine(
 
     /** Silences the model now: queued frames and partial converter state are all discarded. */
     private fun flushOutput() {
-        playout.interrupt()
+        flushedFramesTotal += playout.interrupt()
         output24k.reset()
         output16k.reset()
         output8k.reset()
@@ -371,6 +372,10 @@ class RealtimeAudioEngine(
     /** Number of source frames still held by the bounded local playout buffer. */
     @Synchronized
     fun pendingPlayoutFrames(): Int = playout.pendingFrames()
+
+    /** Frames discarded by barge-in or model interruption so far (the pending count is 0 after a local flush). */
+    @Synchronized
+    fun flushedPlayoutFrames(): Long = flushedFramesTotal
 
     /** Call milestones (ms since the engine was created, i.e. call start) and loss counters; see [AudioTimeline]. */
     @Synchronized

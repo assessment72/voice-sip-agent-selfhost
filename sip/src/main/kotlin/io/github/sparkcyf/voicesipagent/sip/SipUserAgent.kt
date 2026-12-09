@@ -68,6 +68,7 @@ class SipUserAgent(
     private val authBanUntil = HashMap<String, Long>()          // source IP -> banned until (ms)
     private val authBanCount = HashMap<String, Int>()           // source IP -> consecutive ban level
     private val authBanLastMs = HashMap<String, Long>()         // source IP -> time of last ban (escalation decay)
+    private val authBanLogAt = HashMap<String, Long>()          // source IP -> last 'dropped (banned)' log time (log throttle)
 
     private val account get() = config.account
     // Identity used when we originate (device-in-itself mode has no configured account).
@@ -374,7 +375,7 @@ class SipUserAgent(
             AuthOutcome.DROP -> false
             is AuthOutcome.Challenge -> {
                 val resp = buildResponse(req, 401, toTag = newTag())
-                resp.headers.add("WWW-Authenticate", DigestAuth.challengeHeader(config.registrarRealm, o.nonce))
+                resp.headers.add("WWW-Authenticate", DigestAuth.challengeHeader(config.registrarRealm, o.nonce, o.stale))
                 transport.send(resp, from)
                 false
             }
@@ -404,7 +405,7 @@ class SipUserAgent(
             }
             is AuthOutcome.Challenge -> {
                 val resp = buildResponse(req, 401, toTag = newTag())
-                resp.headers.add("WWW-Authenticate", DigestAuth.challengeHeader(config.registrarRealm, o.nonce))
+                resp.headers.add("WWW-Authenticate", DigestAuth.challengeHeader(config.registrarRealm, o.nonce, o.stale))
                 tx.respond(resp)
                 false
             }
@@ -414,7 +415,7 @@ class SipUserAgent(
     private sealed class AuthOutcome {
         object PASS : AuthOutcome()
         object DROP : AuthOutcome()                    // banned or over-limit; caller rejects/drops
-        data class Challenge(val nonce: String) : AuthOutcome()
+        data class Challenge(val nonce: String, val stale: Boolean = false) : AuthOutcome()
     }
 
     /**
@@ -426,10 +427,14 @@ class SipUserAgent(
         val now = System.currentTimeMillis()
         authBanUntil[ip]?.let { until ->
             if (now < until) {
-                log.warn("$method from banned $ip dropped (${(until - now) / 1000}s left)")
+                // A banned client may retry dozens of times per second; log the first drop and then at most every 30 s.
+                if (now - (authBanLogAt[ip] ?: 0L) >= 30_000L) {
+                    authBanLogAt[ip] = now
+                    log.warn("$method from banned $ip dropped (${(until - now) / 1000}s left; further drops muted for 30s)")
+                }
                 return AuthOutcome.DROP
             }
-            authBanUntil.remove(ip); authFailTimes.remove(ip)
+            authBanUntil.remove(ip); authFailTimes.remove(ip); authBanLogAt.remove(ip)
         }
         val authHeader = req.headers["Authorization"]
         val cred = authHeader?.let { DigestAuth.parseCredentials(it) }
@@ -440,6 +445,15 @@ class SipUserAgent(
         if (ok) {
             authFailTimes.remove(ip); authBanUntil.remove(ip)
             return AuthOutcome.PASS
+        }
+        // RFC 2617 3.2.1: credentials that prove knowledge of the password but echo a nonce we no longer
+        // hold (expired after nonceTtlMs, or lost on restart / after a network change) are "stale", not
+        // "wrong". Answer with stale=true so the client retries at once, and do not count it toward the
+        // ban. The digest is verified against the real password first, so an attacker cannot use this
+        // path to dodge the brute-force counter.
+        if (cred != null && DigestAuth.verify(cred, method, config.registrarPassword) { true }) {
+            log.info("$method stale nonce from $ip user=${cred.username}: re-challenging with stale=true")
+            return AuthOutcome.Challenge(issueNonce(now), stale = true)
         }
         // A credential-bearing request that failed counts toward the ban; a first, challenge-less one
         // does not (that is the normal start of the digest handshake).

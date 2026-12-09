@@ -17,6 +17,14 @@ internal object GeminiReconnectPolicy {
             detail.startsWith("Gemini setup timeout")
     }
 
+    /**
+     * The very first connection of a call (before any session was ever set up). Only transport-level
+     * failures (DNS, connect or handshake timeouts) are retried: the phone is still ringing at that point,
+     * so a short retry costs the caller nothing, whereas giving up ends the call in milliseconds.
+     */
+    fun shouldRetryFirstConnect(detail: String, attemptsSoFar: Int): Boolean =
+        detail.startsWith("WebSocket transport failed") && shouldRetry(detail, attemptsSoFar)
+
     /** Delay before attempt [attempt] (1-based): 1 s, then 2 s. */
     fun backoffMs(attempt: Int): Long = 1_000L * attempt.coerceIn(1, MAX_ATTEMPTS)
 

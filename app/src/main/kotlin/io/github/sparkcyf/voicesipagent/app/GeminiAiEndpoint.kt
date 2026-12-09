@@ -417,6 +417,9 @@ internal class GeminiAiEndpoint(
                 if (state == LegState.ENDED) {
                     when (leg) {
                         cell -> {
+                            if (leg.endCause != HangupCause.NORMAL) {
+                                AppLog.w("SIM leg ended: cause=${leg.endCause} code=${leg.endCode} reason=${leg.endReason}")
+                            }
                             if (directAiLeg == null) AiCallReport(
                                 callId = callId, number = number, name = caller.displayName, role = context.role,
                                 company = context.company, startedAt = System.currentTimeMillis(), endedAt = System.currentTimeMillis(),
@@ -574,6 +577,10 @@ internal class GeminiAiEndpoint(
             EngineClock.SYSTEM,
             RealtimeAudioConfig(
                 maxPlayoutFrames = MAX_PLAYOUT_FRAMES,
+                // Release barge-in quickly: ordered stale chunks are short-lived, while a long gate
+                // can swallow the model's response to the caller.
+                lateAudioTimeoutMs = 600L,
+                bargeInReleaseSilenceFrames = 10, // 200 ms of caller silence releases the gate
                 // A buffered reply starts at the natural rate; the adaptive policy only speeds up
                 // when a material backlog forms, so normal speech remains unchanged.
                 playbackRate = if (automaticRateEnabled) 1.0 else speechRate().coerceIn(0.80f, 1.25f).toDouble(),
@@ -662,6 +669,9 @@ internal class GeminiAiEndpoint(
         }
         @Volatile private var callerSpeechVersion = 0L
         @Volatile private var silenceFollowUpCount = 0
+        /** True from the caller's transcribed words until the model produces audio again. */
+        @Volatile private var callerHeardSinceModelAudio = false
+        private val unansweredNudges = AtomicInteger(0)
         @Volatile private var silenceCheck: ScheduledFuture<*>? = null
         private val prompt = """أنت مساعد مبيعات آلي تابع لفريق المبيعات، ولست موظفاً بشرياً. إذا سأل العميل عن هويتك فقل بوضوح إنك مساعد آلي يساعد فريق المبيعات، ولا تدّع أنك موظف أو أنك أجريت تحققاً بشرياً.
         أنت متخصص في تسويق توريد الديزل والوقود للشركات والمشاريع ومحطات الوقود والمصانع والمقاولين.
@@ -778,13 +788,23 @@ ${context.salesInfo}
             // turnComplete can arrive while the cellular output queue is still playing.
             // Wait for queued speech to drain before starting the customer's silence window.
             val outputDrainMs = port.pendingOutputDurationMs()
-            val delayMs = outputDrainMs + when (silenceFollowUpCount) {
+            // If the caller was transcribed but no model audio followed, ask the model to answer
+            // rather than falsely claiming we did not hear the caller.
+            val answerNow = callerHeardSinceModelAudio && unansweredNudges.get() < 2
+            val delayMs = outputDrainMs + if (answerNow) 1_800L else when (silenceFollowUpCount) {
                 0 -> 4_500L
                 1 -> 6_500L
                 else -> 8_000L
             }
             silenceCheck = hangupScheduler.schedule({
                 if (state != LegState.CONNECTED || callerSpeechVersion != expectedSpeechVersion) return@schedule
+                if (answerNow) {
+                    if (!callerHeardSinceModelAudio) return@schedule // the model answered meanwhile
+                    unansweredNudges.incrementAndGet()
+                    val queued = client?.sendClientText("العميل أنهى كلامه وقد سمعته. ردّ عليه الآن مباشرة بجملة قصيرة وطبيعية تتابع بها الحوار من حيث وصلتما، ولا تعتذر ولا تسأله إن كان يسمعك.") == true
+                    AppLog.i("Gemini unanswered-caller nudge queued=$queued")
+                    return@schedule
+                }
                 when (silenceFollowUpCount) {
                     0 -> {
                         silenceFollowUpCount = 1
@@ -829,7 +849,13 @@ ${context.salesInfo}
         private fun createClient(instructions: String, resuming: Boolean): GeminiLiveClient {
             val gen = generation.incrementAndGet()
             return GeminiLiveClient(key(), model(), instructions,
-                { bytes -> if (gen == generation.get()) transport.audio(bytes) },
+                { bytes ->
+                    if (gen == generation.get()) {
+                        callerHeardSinceModelAudio = false
+                        unansweredNudges.set(0)
+                        transport.audio(bytes)
+                    }
+                },
                 { text ->
                     if (text.isNotBlank()) firstInputTranscriptMs.compareAndSet(
                         -1L, (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(0L))
@@ -839,6 +865,7 @@ ${context.salesInfo}
                         // Transcript arrival is authoritative for short/quiet replies that local
                         // VAD may not classify as speech (for example نعم، أيوه، أو ครับ).
                         onCallerSpeechDetected()
+                        callerHeardSinceModelAudio = true
                         inputText = (inputText + " " + text).trim().takeLast(12_000)
                         appendTranscript("العميل", text)
                         intentTranscriptBuffer = (intentTranscriptBuffer + " " + text).trim().takeLast(240)
@@ -893,7 +920,9 @@ ${context.salesInfo}
                 },
                 { detail ->
                     if (gen == generation.get() && state != LegState.ENDED) {
-                        if (everConnected && GeminiReconnectPolicy.shouldRetry(detail, reconnectAttempts.get())) {
+                        val retry = if (everConnected) GeminiReconnectPolicy.shouldRetry(detail, reconnectAttempts.get())
+                        else GeminiReconnectPolicy.shouldRetryFirstConnect(detail, reconnectAttempts.get())
+                        if (retry) {
                             val attempt = reconnectAttempts.incrementAndGet()
                             AppLog.w("Gemini Live dropped ($detail); reconnect attempt $attempt")
                             scheduleReconnect(attempt)
@@ -1176,7 +1205,7 @@ ${context.salesInfo}
                 val now = SystemClock.elapsedRealtime()
                 if (turnSpeechStartedAt == null) turnSpeechStartedAt = now
                 lastSpeechAt = now
-                AppLog.i("Gemini Live output interrupted by caller speech; discarded=${engine.pendingPlayoutFrames()} frames")
+                AppLog.i("Gemini Live output interrupted by caller speech; pendingNow=${engine.pendingPlayoutFrames()} frames, flushedTotal=${engine.flushedPlayoutFrames()} frames")
             }
             @Synchronized fun completeTurn() {
                 currentTurnFirstOutputAt = null

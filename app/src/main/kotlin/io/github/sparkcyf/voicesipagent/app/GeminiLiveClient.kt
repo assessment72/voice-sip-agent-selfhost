@@ -420,10 +420,11 @@ internal class GeminiLiveClient(
         private const val OPUS_BYTES_PER_MS = 1.8
 
         /**
-         * Telephone audio is narrowband and quiet. START_SENSITIVITY_LOW made Gemini miss the start
-         * of the caller's speech, so the caller was neither heard nor answered after the greeting.
-         * Start detection is therefore HIGH; turn ends are still finalized by the app's local VAD
-         * via audioStreamEnd, with END sensitivity left LOW to avoid cutting the caller off.
+         * Telephone audio is narrowband, quiet and noisy. START_SENSITIVITY_LOW made Gemini miss the
+         * start of the caller's speech, so start detection is HIGH. The app no longer sends audioStreamEnd,
+         * so the server alone decides when the caller has finished: END_SENSITIVITY_LOW with 700 ms of
+         * silence let line noise hold the turn open, and the model stayed silent after short answers.
+         * End detection is therefore HIGH with 500 ms of silence, and 200 ms of lead-in keeps the first syllable.
          */
         const val DEFAULT_VOICE_NAME = "Charon"
 
@@ -442,9 +443,9 @@ internal class GeminiLiveClient(
                     .put("automaticActivityDetection", JSONObject()
                         .put("disabled", false)
                         .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
-                        .put("prefixPaddingMs", 120)
-                        .put("silenceDurationMs", 700)))
+                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                        .put("prefixPaddingMs", 200)
+                        .put("silenceDurationMs", 500)))
                 .put("systemInstruction", JSONObject().put("parts", org.json.JSONArray()
                     .put(JSONObject().put("text", instructions))))
                 .put("inputAudioTranscription", JSONObject())

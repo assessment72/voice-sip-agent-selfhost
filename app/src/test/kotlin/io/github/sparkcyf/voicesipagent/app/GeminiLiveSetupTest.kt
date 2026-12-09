@@ -11,7 +11,9 @@ class GeminiLiveSetupTest {
 
     @Test fun narrowbandCallerSpeechStartIsDetectedWithHighSensitivity() {
         assertEquals("START_SENSITIVITY_HIGH", vad.getString("startOfSpeechSensitivity"))
-        assertEquals("END_SENSITIVITY_LOW", vad.getString("endOfSpeechSensitivity"))
+        assertEquals("END_SENSITIVITY_HIGH", vad.getString("endOfSpeechSensitivity"))
+        assertEquals(500, vad.getInt("silenceDurationMs"))
+        assertEquals(200, vad.getInt("prefixPaddingMs"))
         assertFalse(vad.getBoolean("disabled"))
     }
 
