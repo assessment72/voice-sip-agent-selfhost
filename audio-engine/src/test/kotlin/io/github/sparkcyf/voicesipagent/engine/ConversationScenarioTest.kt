@@ -199,4 +199,57 @@ class ConversationScenarioTest {
         assertEquals(200L, tl.firstModelAudioAtMs)
         assertTrue(tl.firstFramePlayedAtMs!! >= tl.firstModelAudioAtMs!!)
     }
+
+    private val protectedCfg = RealtimeAudioConfig(
+        holdUplinkUntilReady = true, speechFramesToInterrupt = 3, openingProtectMs = 3000, openingProtectExtraFrames = 22,
+    )
+
+    @Test fun `a quick hello while the greeting starts does not cut the introduction`() {
+        val e = engine(protectedCfg)
+        events.onReady()
+        events.onAudio(Sim.pcm24k(5000))
+        for (t in 0 until 5) tick(e, Sim.silence())
+        var interrupted = false
+        for (t in 5 until 17) { tick(e, Sim.tone(3000, t * Sim.FRAME)); interrupted = interrupted || lastResult!!.interrupted } // 240 ms "hello"
+        for (t in 17 until 30) { tick(e, Sim.silence()); interrupted = interrupted || lastResult!!.interrupted }
+        assertFalse(interrupted)
+        assertTrue(e.pendingPlayoutFrames() > 0)
+        assertEquals(0L, e.stats().localInterruptions)
+    }
+
+    @Test fun `sustained speech during the greeting still interrupts it`() {
+        val e = engine(protectedCfg)
+        events.onReady()
+        events.onAudio(Sim.pcm24k(5000))
+        for (t in 0 until 5) tick(e, Sim.silence())
+        var stoppedAt = -1
+        for (t in 5 until 60) {
+            tick(e, Sim.tone(3000, t * Sim.FRAME))
+            if (lastResult!!.interrupted && stoppedAt < 0) stoppedAt = t
+        }
+        assertEquals(5 + 25 - 1, stoppedAt) // 25 speech frames = 500 ms
+    }
+
+    @Test fun `protection ends after the opening window`() {
+        val e = engine(protectedCfg)
+        events.onReady()
+        events.onAudio(Sim.pcm24k(9000))
+        for (t in 0 until 200) tick(e, Sim.silence()) // 4 s later, still playing
+        var stoppedAt = -1
+        for (t in 200 until 215) {
+            tick(e, Sim.tone(3000, t * Sim.FRAME))
+            if (lastResult!!.interrupted && stoppedAt < 0) stoppedAt = t
+        }
+        assertEquals(202, stoppedAt) // back to the normal 3 frames
+    }
+
+    @Test fun `timeline milestones are relative to the start of the call`() {
+        clock.advance(5_000_000L) // the engine clock is already far from zero when the call starts
+        val e = engine()
+        events.onReady()
+        for (t in 0 until 10) tick(e, Sim.silence())
+        val tl = e.timeline()
+        assertTrue(tl.firstCallerFrameAtMs!! in 0..100)
+        assertTrue(tl.firstFrameSentAtMs!! in 0..100)
+    }
 }

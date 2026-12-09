@@ -42,6 +42,12 @@ data class RealtimeAudioConfig(
      * the assistant's own voice coming back on the line. 0 disables the guard.
      */
     val echoGuardRatio: Double = 0.0,
+    /**
+     * For this long after the first audio the caller hears, an interruption needs [openingProtectExtraFrames]
+     * more speech frames. A quick "hello?" while the greeting starts must not cut the introduction. 0 = off.
+     */
+    val openingProtectMs: Long = 0,
+    val openingProtectExtraFrames: Int = 0,
 ) {
     init {
         require(frameSamples > 0)
@@ -58,6 +64,7 @@ data class RealtimeAudioConfig(
         require(catchUpFramesPerTick > 0)
         require(catchUpBacklogLimitMs >= 0)
         require(echoGuardRatio >= 0.0)
+        require(openingProtectMs >= 0 && openingProtectExtraFrames >= 0)
     }
 }
 
@@ -114,6 +121,8 @@ class RealtimeAudioEngine(
     private var firstSentAt: Long? = null
     private var firstModelAudioAt: Long? = null
     private var firstPlayedAt: Long? = null
+    private val createdAt = clock.nowMs()
+    private var openingProtectUntil = 0L
     private var recentOutputRms = 0.0
     private var speechRun = 0
     private var started = false
@@ -196,7 +205,9 @@ class RealtimeAudioEngine(
             }
             // The model may still be speaking while the buffer is momentarily empty between chunks.
             val modelStreaming = turnOpen && now - lastChunkAt <= config.modelActiveWindowMs
-            interrupted = callerSpeech && speechRun >= config.speechFramesToInterrupt && !gateArmed &&
+            val needed = config.speechFramesToInterrupt +
+                if (now < openingProtectUntil) config.openingProtectExtraFrames else 0
+            interrupted = callerSpeech && speechRun >= needed && !gateArmed &&
                 (!playout.isEmpty() || modelStreaming)
             if (interrupted) {
                 // Only an unfinished turn can still have audio in flight.
@@ -283,7 +294,10 @@ class RealtimeAudioEngine(
         }
         outputFramesPlayed++
         playedInTurn = true
-        if (firstPlayedAt == null) firstPlayedAt = clock.nowMs()
+        if (firstPlayedAt == null) {
+            firstPlayedAt = clock.nowMs()
+            openingProtectUntil = firstPlayedAt!! + config.openingProtectMs
+        }
         latency = latency.copy(bufferedMs = latency.bufferedMs.add(pending * FRAME_MS))
         turnFirstAudioAt?.let {
             latency = latency.copy(firstPlayMs = latency.firstPlayMs.add(clock.nowMs() - it))
@@ -358,14 +372,14 @@ class RealtimeAudioEngine(
     @Synchronized
     fun pendingPlayoutFrames(): Int = playout.pendingFrames()
 
-    /** Call milestones and loss counters for the report; see [AudioTimeline]. */
+    /** Call milestones (ms since the engine was created, i.e. call start) and loss counters; see [AudioTimeline]. */
     @Synchronized
     fun timeline(): AudioTimeline = AudioTimeline(
-        firstCallerFrameAtMs = firstCallerFrameAt,
-        uplinkReadyAtMs = uplinkReadyAt,
-        firstFrameSentAtMs = firstSentAt,
-        firstModelAudioAtMs = firstModelAudioAt,
-        firstFramePlayedAtMs = firstPlayedAt,
+        firstCallerFrameAtMs = firstCallerFrameAt?.minus(createdAt),
+        uplinkReadyAtMs = uplinkReadyAt?.minus(createdAt),
+        firstFrameSentAtMs = firstSentAt?.minus(createdAt),
+        firstModelAudioAtMs = firstModelAudioAt?.minus(createdAt),
+        firstFramePlayedAtMs = firstPlayedAt?.minus(createdAt),
         preReadyBufferedFrames = preReadyBuffered,
         preReadyFlushedFrames = preReadyFlushed,
         preReadyDroppedFrames = preReady.droppedFrames,

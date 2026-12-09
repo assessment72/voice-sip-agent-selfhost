@@ -46,7 +46,7 @@ data class AudioLatencySnapshot(
 }
 
 /**
- * Wall-clock milestones of one call on the engine clock, plus loss counters. A null milestone means
+ * Milestones of one call in ms since the engine started (call start), on the engine clock, plus loss counters. A null milestone means
  * it has not happened (yet). All values are locally observed; none is a one-way network latency.
  */
 data class AudioTimeline(

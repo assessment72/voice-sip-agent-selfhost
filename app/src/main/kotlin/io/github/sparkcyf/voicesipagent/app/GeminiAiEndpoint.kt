@@ -578,6 +578,8 @@ internal class GeminiAiEndpoint(
                 playbackRate = if (automaticRateEnabled) 1.0 else speechRate().coerceIn(0.80f, 1.25f).toDouble(),
                 prebufferFrames = 10, // 200 ms, waited for at most 400 ms
                 speechFramesToInterrupt = tuning.safeBargeInFrames, // default 60 ms, so a line click does not discard a whole reply
+                // The greeting is often pre-generated while the phone still rings; a quick "hello?" must not cut it.
+                openingProtectMs = 3_000, openingProtectExtraFrames = 22,
                 holdUplinkUntilReady = true, // caller audio is buffered (bounded) until Gemini is set up, then replayed in order
                 echoGuardRatio = tuning.echoGuardRatio, // caller frames far quieter than our own playback are echo, not barge-in
             ),

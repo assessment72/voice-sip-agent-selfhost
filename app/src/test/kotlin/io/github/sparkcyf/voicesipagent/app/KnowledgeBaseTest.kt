@@ -26,7 +26,7 @@ class KnowledgeBaseTest {
     }
 
     @Test fun titleHitsOutrankBodyHits() {
-        val hit = KnowledgeBase.search(KnowledgeBase.parse(doc), "التوصيل يتحدد")
+        val hit = KnowledgeBase.search(KnowledgeBase.parse(doc), "التوصيل الديزل")
         assertEquals("مواعيد التوصيل", hit.first().title)
     }
 

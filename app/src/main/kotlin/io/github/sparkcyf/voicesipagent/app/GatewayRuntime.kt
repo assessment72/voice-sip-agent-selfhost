@@ -189,13 +189,13 @@ class GatewayRuntime private constructor(context: Context) {
                 val audioPaths = listOf(customerAudioPath, geminiAudioPath).filter(String::isNotBlank)
                 var audioAnalysis = if (audioPaths.size == 2 && settings.geminiApiKey.isNotBlank()) {
                     runCatching {
-                        GeminiCallReanalyzer().analyze(settings.geminiApiKey, report.conversationTranscript, audioPaths)
+                        TransientRetry.run { GeminiCallReanalyzer().analyze(settings.geminiApiKey, report.conversationTranscript, audioPaths) }
                     }.onFailure { AppLog.w("automatic post-call audio analysis failed", it) }.getOrNull()
                 } else null
                 if (audioPaths.size == 2 && audioAnalysis == null && settings.geminiApiKey.isNotBlank()) {
                     audioAnalysis = runCatching {
                         "تعذر تحليل ملفي الصوت؛ أُجري التحليل النصي فقط، ولا يمكن تأكيد جودة الصوت من دون الملفين.\n" +
-                            GeminiCallReanalyzer().analyze(settings.geminiApiKey, report.conversationTranscript)
+                            TransientRetry.run { GeminiCallReanalyzer().analyze(settings.geminiApiKey, report.conversationTranscript) }
                     }.onFailure { AppLog.w("post-call transcript analysis fallback failed", it) }.getOrNull()
                 }
                 if (report.customerAudioPath.isNotBlank() && report.geminiAudioPath.isNotBlank() && audioAnalysis.isNullOrBlank()) {
