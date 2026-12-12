@@ -1958,6 +1958,26 @@ class GatewayRuntime private constructor(context: Context) {
     }.getOrElse { "تعذر قراءة مهام المصالحة: ${it.javaClass.simpleName}" }
     fun salesAdminLeadsReport(): String = runCatching { customers.salesAdminLeadsReport() }.getOrElse { "تعذر تحميل طلبات الإدارة: ${it.javaClass.simpleName}" }
     internal fun consentCenterSnapshot(): ConsentCenterSnapshot = customers.consentCenterSnapshot()
+    internal fun liveCallSnapshot(): LiveCallSnapshot? = runCatching { gemini.liveCallSnapshot() }.getOrNull()
+
+    /** Ends the live AI call using the same path as a spoken hang-up request. */
+    fun requestLiveCallHangup() = worker.execute {
+        AppLog.i("live monitor: operator requested hangup")
+        runCatching { gemini.onHangupRequested?.invoke() }
+    }
+
+    /** Asks the existing handoff path to transfer the live call to the configured employee phone. */
+    fun requestLiveCallHandoff(callback: (Boolean) -> Unit) = worker.execute {
+        AppLog.i("live monitor: operator requested handoff")
+        callback(runCatching { gemini.onHandoffRequested?.invoke() == true }.getOrDefault(false))
+    }
+
+    /** Read-only merged timeline of sensitive operations (reconciliation decisions and consent changes). */
+    internal fun auditTimeline(limit: Int = 100): List<AuditRow> {
+        val reconciliation = AuditTimeline.fromReconciliation(customers.listRecentScheduleReconciliationAudit(limit))
+        val consent = AuditTimeline.fromConsent(customers.consentCenterSnapshot().events)
+        return AuditTimeline.merge(reconciliation, consent, limit = limit)
+    }
     internal fun scheduleBoard(): List<ScheduleItem> {
         val (calls, sms) = customers.scheduleBoardData()
         return SchedulesBoardModel.build(calls, sms, customers.allCustomers(), System.currentTimeMillis(), java.time.ZoneId.systemDefault())

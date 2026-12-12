@@ -8,7 +8,7 @@ class PhaseOneNavigationTest {
     @Test
     fun everyTopLevelDestinationAppearsExactlyOnceInNavigationGroups() {
         val destinations = PHASE_ONE_NAVIGATION_GROUPS.flatten()
-        assertEquals(18, destinations.size)
+        assertEquals(21, destinations.size)
         assertEquals(destinations.size, destinations.toSet().size)
         assertFalse(PhaseOnePage.DETAIL in destinations)
         assertEquals(
@@ -31,6 +31,9 @@ class PhaseOneNavigationTest {
                 PhaseOnePage.DIAGNOSTICS,
                 PhaseOnePage.CONSENT,
                 PhaseOnePage.OUTREACH,
+                PhaseOnePage.RECONCILIATION,
+                PhaseOnePage.AUDIT,
+                PhaseOnePage.LIVE,
             ),
             destinations.toSet(),
         )

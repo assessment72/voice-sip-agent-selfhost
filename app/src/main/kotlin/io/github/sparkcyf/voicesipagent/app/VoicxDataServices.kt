@@ -1499,6 +1499,10 @@ internal class VoicxCustomerRepository(private val store: VoicxFirebaseStore) {
             .sortedByDescending { it.long("createdAt") }.take(limit.coerceIn(1, 200))
     }
 
+    /** Newest reconciliation decisions across all schedules, for the read-only audit screen. */
+    fun listRecentScheduleReconciliationAudit(limit: Int = 100): List<LocalDocument> =
+        query("schedule_reconciliation_audit").sortedByDescending { it.long("createdAt") }.take(limit.coerceIn(1, 500))
+
     fun listCampaigns(limit: Int = 50): List<CampaignOverview> =
         query("campaigns").sortedByDescending { it.long("createdAt") }.take(limit.coerceIn(1, 100)).map { campaign ->
             val members = query("campaign_customers") { it.text("campaignId") == campaign.id }

@@ -40,15 +40,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, DUPLICATES, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, CONSENT, OUTREACH, SETTINGS }
+internal enum class PhaseOnePage { HOME, CUSTOMERS, DETAIL, DUPLICATES, CALLS, GEMINI, SCHEDULES, FOLLOWUPS, MESSAGES, CAMPAIGNS, SALES, QUOTES, TELEGRAM, REPORTS, BACKUP, DIAGNOSTICS, CONSENT, OUTREACH, RECONCILIATION, AUDIT, LIVE, SETTINGS }
 
 private fun navLabel(ru: String, en: String, ar: String) = when (currentUiLang) { UiLang.RU -> ru; UiLang.EN -> en; UiLang.AR -> ar }
 
 internal val PHASE_ONE_NAVIGATION_GROUPS = listOf(
     listOf(PhaseOnePage.HOME, PhaseOnePage.CUSTOMERS, PhaseOnePage.DUPLICATES, PhaseOnePage.CALLS, PhaseOnePage.SETTINGS),
-    listOf(PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES, PhaseOnePage.OUTREACH),
+    listOf(PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES, PhaseOnePage.OUTREACH, PhaseOnePage.RECONCILIATION, PhaseOnePage.LIVE),
     listOf(PhaseOnePage.CAMPAIGNS, PhaseOnePage.SALES, PhaseOnePage.QUOTES),
-    listOf(PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS, PhaseOnePage.CONSENT),
+    listOf(PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS, PhaseOnePage.CONSENT, PhaseOnePage.AUDIT),
 )
 
 private fun navGroupLabel(index: Int) = when (index) {
@@ -77,6 +77,9 @@ private fun navPageLabel(page: PhaseOnePage): String = when (page) {
     PhaseOnePage.DIAGNOSTICS -> navLabel("Диагностика", "Diagnostics", "التشخيص")
     PhaseOnePage.CONSENT -> navLabel("Согласия", "Consent", "الموافقات")
     PhaseOnePage.OUTREACH -> navLabel("Автоматические сообщения", "Outreach", "التواصل التلقائي")
+    PhaseOnePage.RECONCILIATION -> navLabel("Сверка задач", "Reconciliation", "مصالحة المهام")
+    PhaseOnePage.AUDIT -> navLabel("Журнал аудита", "Audit log", "سجل التدقيق")
+    PhaseOnePage.LIVE -> navLabel("Текущий звонок", "Live call", "المكالمة الجارية")
     PhaseOnePage.DETAIL -> ""
 }
 
@@ -103,6 +106,9 @@ private fun navPageIcon(page: PhaseOnePage): ImageVector = when (page) {
     PhaseOnePage.DIAGNOSTICS -> Icons.Filled.Build
     PhaseOnePage.CONSENT -> Icons.Filled.CheckCircle
     PhaseOnePage.OUTREACH -> Icons.Filled.Forum
+    PhaseOnePage.RECONCILIATION -> Icons.Filled.Warning
+    PhaseOnePage.AUDIT -> Icons.Filled.History
+    PhaseOnePage.LIVE -> Icons.Filled.RecordVoiceOver
     PhaseOnePage.SETTINGS -> Icons.Filled.Settings
 }
 
@@ -290,6 +296,9 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
         PhaseOnePage.TELEGRAM, PhaseOnePage.REPORTS, PhaseOnePage.BACKUP, PhaseOnePage.DIAGNOSTICS -> PhaseFourContent(rt, page)
         PhaseOnePage.CONSENT -> ConsentCenterPage(rt, onOpenCustomer)
         PhaseOnePage.OUTREACH -> OutreachPage(rt)
+        PhaseOnePage.RECONCILIATION -> ReconciliationPage(rt)
+        PhaseOnePage.AUDIT -> AuditLogPage(rt)
+        PhaseOnePage.LIVE -> LiveCallPage(rt)
         PhaseOnePage.SETTINGS -> Unit
     }
 }

@@ -322,6 +322,10 @@ internal class GeminiAiEndpoint(
     fun hasActiveCall(): Boolean = (directCellLeg?.state?.let { it != LegState.ENDED } == true) ||
         (active?.state?.let { it != LegState.ENDED } == true)
 
+    /** Read-only view of the running AI call for the live monitor; null when no AI leg is live. */
+    fun liveCallSnapshot(): LiveCallSnapshot? =
+        (directAiLeg?.takeIf { it.state != LegState.ENDED } ?: active?.takeIf { it.state != LegState.ENDED })?.liveSnapshot()
+
     override fun setIncomingCallHandler(handler: io.github.sparkcyf.voicesipagent.voice.IncomingCallHandler?) { this.handler = handler?.let { h -> { leg -> h.onIncomingCall(leg) } } }
     override fun addStatusListener(listener: EndpointStatusListener) { statuses += listener }
     override fun removeStatusListener(listener: EndpointStatusListener) { statuses -= listener }
@@ -1060,6 +1064,14 @@ ${context.salesInfo}
                 conversationTranscript.append(line.take(remaining))
             }
         }
+
+        fun liveSnapshot(): LiveCallSnapshot = LiveCallSnapshot(
+            callId = id,
+            state = state.name,
+            startedAtMs = started,
+            direction = context.direction.name,
+            transcript = synchronized(transcriptLock) { conversationTranscript.toString() },
+        )
 
         fun notifyHandoffFailed() {
             client?.sendClientText("اعتذر للعميل: الموظف غير متاح حالياً. سأكمل مساعدتك أو يمكنك طلب إنهاء المكالمة.")
