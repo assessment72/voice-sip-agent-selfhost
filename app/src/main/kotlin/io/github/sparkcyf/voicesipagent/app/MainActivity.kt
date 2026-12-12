@@ -96,9 +96,28 @@ class MainActivity : DialerRoleActivity() {
         GatewayService.start(this)
         setContent {
             VoicxTheme {
+                var showCrm by remember { mutableStateOf(false) }
+                var showEmailProviderSettings by remember { mutableStateOf(false) }
+                BackHandler(enabled = showCrm || showEmailProviderSettings) {
+                    if (showEmailProviderSettings) showEmailProviderSettings = false else showCrm = false
+                }
                 val message by roleMessage.collectAsState()
-                Screen(runtime, Modifier, ::requestDialer, ::switchDialer,
-                    ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message)
+                when {
+                    showEmailProviderSettings -> Scaffold { pad ->
+                        io.github.sparkcyf.voicesipagent.app.crm.EmailProviderSettingsScreen(
+                            Modifier.padding(pad), onBack = { showEmailProviderSettings = false },
+                        )
+                    }
+                    showCrm -> Scaffold { pad ->
+                        io.github.sparkcyf.voicesipagent.app.crm.CrmScreen(
+                            Modifier.padding(pad), onBack = { showCrm = false },
+                            onOpenProviderSettings = { showEmailProviderSettings = true },
+                        )
+                    }
+                    else -> Screen(runtime, Modifier, ::requestDialer, ::switchDialer,
+                        ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message,
+                        onOpenCrm = { showCrm = true })
+                }
             }
         }
     }
@@ -107,7 +126,8 @@ class MainActivity : DialerRoleActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> Unit, switchDialer: () -> Unit,
-    chooseDialer: () -> Unit, cancelDialer: () -> Unit, setTakeover: (Boolean) -> Unit, roleMessage: String) {
+    chooseDialer: () -> Unit, cancelDialer: () -> Unit, setTakeover: (Boolean) -> Unit, roleMessage: String,
+    onOpenCrm: () -> Unit) {
     val h by rt.health.collectAsState()
     val log by AppLog.tail.collectAsState()
     val cur by rt.settingsFlow.collectAsState()
@@ -183,7 +203,12 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
         Modifier.padding(pad).fillMaxSize().verticalScroll(pageScroll).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (phasePage == PhaseOnePage.HOME) VoicxBanner("Voicx", "Voice SIP Agent")
+        if (phasePage == PhaseOnePage.HOME) {
+            VoicxBanner("Voicx", "Voice SIP Agent")
+            androidx.compose.material3.OutlinedButton(onClick = onOpenCrm) {
+                Text("العملاء / CRM")
+            }
+        }
         if (phasePage != PhaseOnePage.SETTINGS) {
             PhaseOneContent(
                 rt = rt,
