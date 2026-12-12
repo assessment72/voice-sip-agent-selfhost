@@ -98,8 +98,13 @@ class MainActivity : DialerRoleActivity() {
             VoicxTheme {
                 var showCrm by remember { mutableStateOf(false) }
                 var showEmailProviderSettings by remember { mutableStateOf(false) }
-                BackHandler(enabled = showCrm || showEmailProviderSettings) {
-                    if (showEmailProviderSettings) showEmailProviderSettings = false else showCrm = false
+                var showCampaigns by remember { mutableStateOf(false) }
+                BackHandler(enabled = showCrm || showEmailProviderSettings || showCampaigns) {
+                    when {
+                        showEmailProviderSettings -> showEmailProviderSettings = false
+                        showCampaigns -> showCampaigns = false
+                        else -> showCrm = false
+                    }
                 }
                 val message by roleMessage.collectAsState()
                 when {
@@ -108,10 +113,16 @@ class MainActivity : DialerRoleActivity() {
                             Modifier.padding(pad), onBack = { showEmailProviderSettings = false },
                         )
                     }
+                    showCampaigns -> Scaffold { pad ->
+                        io.github.sparkcyf.voicesipagent.app.crm.CampaignsScreen(
+                            Modifier.padding(pad), onBack = { showCampaigns = false },
+                        )
+                    }
                     showCrm -> Scaffold { pad ->
                         io.github.sparkcyf.voicesipagent.app.crm.CrmScreen(
                             Modifier.padding(pad), onBack = { showCrm = false },
                             onOpenProviderSettings = { showEmailProviderSettings = true },
+                            onOpenCampaigns = { showCampaigns = true },
                         )
                     }
                     else -> Screen(runtime, Modifier, ::requestDialer, ::switchDialer,

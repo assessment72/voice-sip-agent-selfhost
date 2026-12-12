@@ -43,6 +43,7 @@ data class CampaignEntity(
     val scheduledAt: Long? = null,
     val status: String = CampaignStatus.DRAFT.name,
     val useAiPersonalization: Boolean = false,
+    val lastError: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -96,6 +97,9 @@ interface CrmDao {
     @Query("SELECT * FROM contacts WHERE optedOut = 0 AND emailNormalized != '' ORDER BY name COLLATE NOCASE")
     fun observeEmailableContacts(): Flow<List<ContactEntity>>
 
+    @Query("SELECT * FROM contacts WHERE optedOut = 0 AND emailNormalized != '' ORDER BY id")
+    suspend fun getEmailableContacts(): List<ContactEntity>
+
     @Query("SELECT * FROM contacts WHERE id = :id LIMIT 1")
     suspend fun getContact(id: Long): ContactEntity?
 
@@ -126,6 +130,12 @@ interface CrmDao {
     @Query("UPDATE campaigns SET status = :status, updatedAt = :now WHERE id = :id")
     suspend fun setCampaignStatus(id: Long, status: String, now: Long)
 
+    @Query("UPDATE campaigns SET status = :status, lastError = :error, updatedAt = :now WHERE id = :id")
+    suspend fun setCampaignStatusWithError(id: Long, status: String, error: String?, now: Long)
+
+    @Query("UPDATE campaigns SET status = :status, scheduledAt = :scheduledAt, lastError = NULL, updatedAt = :now WHERE id = :id")
+    suspend fun updateCampaignSchedule(id: Long, status: String, scheduledAt: Long?, now: Long)
+
     /** Ignore an already-recorded campaign/contact/stage combination to prevent duplicate enqueue. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessageIfAbsent(message: EmailMessageEntity): Long
@@ -151,6 +161,9 @@ interface CrmDao {
     @Query("SELECT * FROM email_messages WHERE campaignId = :campaignId ORDER BY createdAt DESC")
     fun observeCampaignMessages(campaignId: Long): Flow<List<EmailMessageEntity>>
 
+    @Query("SELECT * FROM email_messages WHERE campaignId = :campaignId AND stage = :stage ORDER BY id")
+    suspend fun getCampaignStageMessages(campaignId: Long, stage: String): List<EmailMessageEntity>
+
     @Query("SELECT * FROM email_messages WHERE (:status IS NULL OR status = :status) AND (:campaignId IS NULL OR campaignId = :campaignId) ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
     fun observeMessages(status: String?, campaignId: Long?, limit: Int, offset: Int): Flow<List<EmailMessageEntity>>
 
@@ -163,11 +176,24 @@ interface CrmDao {
     @Query("UPDATE email_messages SET status = 'SENDING', attemptCount = attemptCount + 1, lastAttemptAt = :attemptedAt, updatedAt = :attemptedAt, error = NULL WHERE id = :id AND status = 'QUEUED'")
     suspend fun markMessageSending(id: Long, attemptedAt: Long): Int
 
+    @Query("UPDATE email_messages SET status = 'FAILED', error = :reason, updatedAt = :now WHERE campaignId = :campaignId AND stage = :stage AND status = 'SENDING'")
+    suspend fun failInterruptedMessages(campaignId: Long, stage: String, reason: String, now: Long): Int
+
     @Query("UPDATE email_messages SET status = :status, error = :error, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateMessageStatus(id: Long, status: String, error: String?, updatedAt: Long): Int
 
     @Query("UPDATE email_messages SET status = 'SENT', sentAt = :sentAt, providerMessageId = :providerId, error = NULL, updatedAt = :sentAt WHERE id = :id AND status = 'SENDING'")
     suspend fun markMessageSent(id: Long, sentAt: Long, providerId: String?): Int
+
+    @Query("UPDATE email_messages SET status = 'SKIPPED', error = :reason, updatedAt = :now WHERE id = :id AND status = 'QUEUED'")
+    suspend fun markMessageSkipped(id: Long, reason: String, now: Long): Int
+
+    @Query("UPDATE email_messages SET status = 'CANCELLED', error = :reason, updatedAt = :now WHERE campaignId = :campaignId AND status = 'QUEUED'")
+    suspend fun cancelQueuedCampaignMessages(campaignId: Long, reason: String, now: Long): Int
+
+    /** Explicit user-triggered retry only; callers must warn that an earlier delivery may be uncertain. */
+    @Query("UPDATE email_messages SET status = 'QUEUED', scheduledAt = :now, error = NULL, updatedAt = :now WHERE campaignId = :campaignId AND status = 'FAILED'")
+    suspend fun retryFailedCampaignMessages(campaignId: Long, now: Long): Int
 
     @Query("UPDATE email_messages SET status = CASE WHEN status IN ('OPENED', 'CLICKED', 'BOUNCED', 'REPLIED') THEN status ELSE 'DELIVERED' END, deliveredAt = :eventAt, updatedAt = :eventAt WHERE providerMessageId = :providerId")
     suspend fun markMessageDelivered(providerId: String, eventAt: Long): Int
@@ -196,7 +222,7 @@ interface CrmDao {
 
 @Database(
     entities = [ContactEntity::class, CampaignEntity::class, EmailMessageEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class CrmDatabase : RoomDatabase() {
@@ -221,10 +247,16 @@ abstract class CrmDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE campaigns ADD COLUMN lastError TEXT")
+            }
+        }
+
         @Volatile private var instance: CrmDatabase? = null
         fun get(context: Context): CrmDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, CrmDatabase::class.java, "crm-local.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build().also { instance = it }
         }
     }

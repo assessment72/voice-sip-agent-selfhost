@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -34,7 +35,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun CrmScreen(modifier: Modifier = Modifier, onBack: () -> Unit, onOpenProviderSettings: () -> Unit) {
+fun CrmScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onOpenProviderSettings: () -> Unit,
+    onOpenCampaigns: () -> Unit,
+) {
     val context = LocalContext.current
     val dao = remember { CrmDatabase.get(context).crmDao() }
     val scope = rememberCoroutineScope()
@@ -43,6 +49,7 @@ fun CrmScreen(modifier: Modifier = Modifier, onBack: () -> Unit, onOpenProviderS
     var onlyWithEmail by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var draftingContact by remember { mutableStateOf<ContactEntity?>(null) }
+    var historyContact by remember { mutableStateOf<ContactEntity?>(null) }
     var reportText by remember { mutableStateOf("") }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -88,8 +95,9 @@ fun CrmScreen(modifier: Modifier = Modifier, onBack: () -> Unit, onOpenProviderS
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("الإرسال والحملات", style = MaterialTheme.typography.titleMedium)
-                Text("إعدادات المزود متاحة للحفظ محليًا. الإرسال الفعلي عبر Gmail/SMTP ومحرر الحملات قيد الاستكمال.", style = MaterialTheme.typography.bodySmall)
+                Text("تُرسل الحملات المجدولة عبر المزود المختار. يتوقف الإرسال عند فشل المصادقة أو الشبكة، وتُسجّل كل محاولة محليًا.", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = onOpenProviderSettings) { Text("إعداد مزود البريد: SMTP / Gmail API") }
+                OutlinedButton(onClick = onOpenCampaigns) { Text("إنشاء الحملات وإدارتها") }
             }
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -103,6 +111,7 @@ fun CrmScreen(modifier: Modifier = Modifier, onBack: () -> Unit, onOpenProviderS
                         OutlinedButton(onClick = { draftingContact = c }, enabled = c.email.isNotBlank() && !c.optedOut) {
                             Text("إنشاء مسودة مخصصة عبر Gemini")
                         }
+                        OutlinedButton(onClick = { historyContact = c }) { Text("سجل الرسائل") }
                     }
                 }
             }
@@ -129,6 +138,54 @@ fun CrmScreen(modifier: Modifier = Modifier, onBack: () -> Unit, onOpenProviderS
             onOpenSettings = onOpenProviderSettings,
         )
     }
+    historyContact?.let { contact ->
+        ContactEmailHistoryDialog(contact = contact, dao = dao, onDismiss = { historyContact = null })
+    }
+}
+
+@Composable
+private fun ContactEmailHistoryDialog(contact: ContactEntity, dao: CrmDao, onDismiss: () -> Unit) {
+    val messages by remember(dao, contact.id) { dao.observeContactMessages(contact.id).flowOn(Dispatchers.IO) }
+        .collectAsState(initial = emptyList())
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("سجل رسائل ${contact.name}") },
+        text = {
+            if (messages.isEmpty()) {
+                Text("لا توجد رسائل مسجلة لهذا العميل.")
+            } else {
+                LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(messages, key = { it.id }) { message ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("${if (message.stage == "FIRST") "الرسالة الأولى" else "التذكير"} · ${messageStatusLabel(message.status)}", style = MaterialTheme.typography.titleSmall)
+                                Text(message.subject, style = MaterialTheme.typography.bodyMedium)
+                                Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(message.createdAt)), style = MaterialTheme.typography.bodySmall)
+                                message.error?.takeIf(String::isNotBlank)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("إغلاق") } },
+    )
+}
+
+private fun messageStatusLabel(status: String): String = when (status) {
+    MessageStatus.DRAFT.name -> "مسودة"
+    MessageStatus.QUEUED.name -> "في قائمة الانتظار"
+    MessageStatus.SENDING.name -> "جارٍ الإرسال"
+    MessageStatus.SENT.name -> "أُرسلت إلى المزود"
+    MessageStatus.DELIVERED.name -> "تم التسليم"
+    MessageStatus.FAILED.name -> "فشل"
+    MessageStatus.SKIPPED.name -> "تُخطّيت"
+    MessageStatus.CANCELLED.name -> "أُلغيت"
+    MessageStatus.OPENED.name -> "فُتحت (إذا سجّلها المزود)"
+    MessageStatus.CLICKED.name -> "نُقر رابط (إذا سجّله المزود)"
+    MessageStatus.BOUNCED.name -> "ارتداد"
+    MessageStatus.REPLIED.name -> "رُد عليها"
+    else -> status
 }
 
 @Composable
