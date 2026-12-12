@@ -221,7 +221,7 @@ private fun SmtpSecurity.label(): String = when (this) {
 }
 
 private fun validationMessage(settings: EmailProviderSettings): String? {
-    if (settings.senderName.any { it == '\\r' || it == '\\n' }) return "اسم المُرسل لا يجوز أن يحتوي على أسطر جديدة."
+    if (settings.senderName.any { it == '\r' || it == '\n' }) return "اسم المُرسل لا يجوز أن يحتوي على أسطر جديدة."
     return when (settings.provider) {
         EmailProviderKind.SMTP -> when {
             !isValidEmail(settings.senderEmail) -> "تحقق من عنوان بريد المُرسل."

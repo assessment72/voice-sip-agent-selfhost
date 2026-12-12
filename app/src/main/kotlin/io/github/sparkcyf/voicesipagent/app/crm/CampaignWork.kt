@@ -264,7 +264,7 @@ class CampaignDispatchWorker(
     }
 
     private fun validateSubject(subject: String): String {
-        require(subject.isNotBlank() && subject.length <= 200 && subject.none { it == '\\r' || it == '\\n' }) {
+        require(subject.isNotBlank() && subject.length <= 200 && subject.none { it == '\r' || it == '\n' }) {
             "عنوان الرسالة فارغ أو غير صالح."
         }
         return subject
