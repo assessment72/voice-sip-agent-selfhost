@@ -301,7 +301,15 @@ const server = http.createServer(async (req, res) => {
         ? new Date(b.occurredAt).toISOString() : null;
       if (!occurredAt) return json(res, 400, { error: "invalid_occurredAt" });
       state.deviceEvents ||= [];
-      const previous = state.deviceEvents.find(event => event.deviceId === id && event.eventId === b.eventId);
+      state.deviceEventIds ||= state.deviceEvents.map(event => ({
+        deviceId: event.deviceId, eventId: event.eventId, callId: event.callId,
+        status: event.status, direction: event.direction, occurredAt: event.occurredAt,
+        receivedAt: event.receivedAt
+      }));
+      const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+      state.deviceEventIds = state.deviceEventIds.filter(event => Date.parse(event.receivedAt || "") >= cutoff);
+      const previous = state.deviceEventIds.find(event => event.deviceId === id && event.eventId === b.eventId) ||
+        state.deviceEvents.find(event => event.deviceId === id && event.eventId === b.eventId);
       if (previous) {
         const same = previous.callId === b.callId && previous.status === b.status &&
           previous.direction === b.direction && previous.occurredAt === occurredAt;
@@ -312,6 +320,9 @@ const server = http.createServer(async (req, res) => {
         type: "gateway.call.state", status: b.status, direction: b.direction,
         occurredAt, receivedAt: new Date().toISOString() };
       state.deviceEvents.push(event);
+      state.deviceEventIds.push({ deviceId: id, eventId: event.eventId, callId: event.callId,
+        status: event.status, direction: event.direction, occurredAt: event.occurredAt,
+        receivedAt: event.receivedAt });
       if (state.deviceEvents.length > 10_000) state.deviceEvents.splice(0, state.deviceEvents.length - 10_000);
       audit("device.call.event", id, { eventId: event.eventId, callId: event.callId, status: event.status });
       await save();

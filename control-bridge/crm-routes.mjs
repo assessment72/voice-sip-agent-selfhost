@@ -1,3 +1,5 @@
+import { buildPerformanceMetrics, resolvePeriod } from "./analytics.mjs";
+
 const collections = ["contacts", "filters", "outbox", "calls", "automations", "publications", "tasks", "reports", "campaigns", "templates"];
 
 function ensure(state) {
@@ -239,6 +241,13 @@ export async function handleCrmRoute(req, res, url, ctx) {
       publications: crm.publications.length, generatedAt: new Date().toISOString() }), true;
   }
 
+  if (resource === "analytics" && itemId === "performance" && req.method === "GET") {
+    const period = resolvePeriod(url.searchParams.get("periodStart") || undefined,
+      url.searchParams.get("periodEnd") || undefined);
+    if (!period) return fail(res, 400, "invalid_report_period"), true;
+    return ok(res, 200, { metrics: buildPerformanceMetrics(ctx.state, period.periodStart, period.periodEnd) }), true;
+  }
+
   if (resource === "dashboard" && !itemId && req.method === "GET") {
     const today = new Date().toISOString().slice(0,10);
     return ok(res, 200, {
@@ -252,11 +261,12 @@ export async function handleCrmRoute(req, res, url, ctx) {
   }
 
   if (resource === "reports" && itemId === "generate" && req.method === "POST") {
-    const start = b.periodStart ? Date.parse(b.periodStart) : Date.now() - 7 * 86400000;
-    const end = b.periodEnd ? Date.parse(b.periodEnd) : Date.now();
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return fail(res, 400, "invalid_report_period"), true;
+    const period = resolvePeriod(b.periodStart, b.periodEnd);
+    if (!period) return fail(res, 400, "invalid_report_period"), true;
+    const { startMs: start, endMs: end, periodStart, periodEnd } = period;
     const jobs = crm.outbox.filter(x => Date.parse(x.createdAt) >= start && Date.parse(x.createdAt) <= end);
-    const report = { id: id(), periodStart: new Date(start).toISOString(), periodEnd: new Date(end).toISOString(),
+    const performance = buildPerformanceMetrics(ctx.state, periodStart, periodEnd);
+    const report = { id: id(), periodStart, periodEnd,
       summary: "Marketing activity report", metrics: {
         contacts: crm.contacts.length, messagesQueued: jobs.length,
         sms: jobs.filter(x => x.channel === "sms").length,
@@ -264,7 +274,8 @@ export async function handleCrmRoute(req, res, url, ctx) {
         calls: jobs.filter(x => x.channel === "call").length,
         delivered: jobs.filter(x => x.status === "delivered").length,
         failed: jobs.filter(x => x.status === "failed").length,
-        replies: jobs.filter(x => x.direction === "inbound").length
+        replies: jobs.filter(x => x.direction === "inbound").length,
+        gatewayCalls: performance.gatewayCalls
       }, createdAt: new Date().toISOString() };
     crm.reports.push(report); await ctx.save();
     return ok(res, 201, { report }), true;

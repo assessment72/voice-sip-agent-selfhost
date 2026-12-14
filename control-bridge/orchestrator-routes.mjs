@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { buildPerformanceMetrics, resolvePeriod } from "./analytics.mjs";
 
 const AGENTS = Object.freeze({
   sales: { label: "Sales agent", actions: ["task.create", "message.queue", "call.queue"] },
@@ -161,6 +162,14 @@ export async function handleOrchestratorRoute(req, res, url, ctx) {
       const requestedContactId = clean(body.contactId, 100);
       const contact = requestedContactId ? crm.contacts.find(item => item.id === requestedContactId) : null;
       if (requestedContactId && !contact) return fail(res, 404, "contact_not_found");
+      const analyticsPeriod = agent === "analytics"
+        ? resolvePeriod(body.periodStart, body.periodEnd) : null;
+      if (agent === "analytics" && !analyticsPeriod) return fail(res, 400, "invalid_report_period");
+      const requestContext = agent === "analytics"
+        ? [clean(body.context, 2500), "Aggregated operational metrics: " + JSON.stringify(
+            buildPerformanceMetrics(ctx.state, analyticsPeriod.periodStart, analyticsPeriod.periodEnd))]
+          .filter(Boolean).join("\n").slice(0, 4000)
+        : clean(body.context, 4000);
       const crmContext = process.env.GEMINI_AGENT_INCLUDE_CRM_CONTEXT === "true" && contact ? {
         id: contact.id, name: clean(contact.name, 120), company: clean(contact.company, 120),
         jobTitle: clean(contact.jobTitle, 120), tags: Array.isArray(contact.tags) ? contact.tags.slice(0, 20) : [],
@@ -171,7 +180,7 @@ export async function handleOrchestratorRoute(req, res, url, ctx) {
         optedOut: contact.optedOut === true, doNotContact: contact.doNotContact === true } : null);
       try {
         const generated = await ctx.generateProposal({
-          agent, goal: clean(body.goal, 1000), context: clean(body.context, 4000), crmContext
+          agent, goal: clean(body.goal, 1000), context: requestContext, crmContext
         });
         proposal = generated.proposal;
         modelSummary = clean(generated.summary, 1000);

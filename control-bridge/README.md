@@ -155,9 +155,12 @@ All routes below use `Authorization: Bearer $VOICX_ADMIN_TOKEN`. Data is stored 
 | `POST /api/v1/crm/publications/haraj` | Save a Haraj listing draft for manual publishing |
 | `POST /api/v1/crm/publications/website` | Save a website publication draft |
 | `GET /api/v1/crm/marketing/status` | Marketing activity summary |
-| `GET/POST /api/v1/crm/reports`, `POST /api/v1/crm/reports/generate` | Store and generate period marketing reports |
+| `GET /api/v1/crm/analytics/performance` | Aggregate CRM and gateway call metrics for a period |
+| `GET/POST /api/v1/crm/reports`, `POST /api/v1/crm/reports/generate` | Store and generate period reports, including gateway-call metrics |
 
-Contact fields include name, phone, personal/professional email, job title, company, previous messages, previous-call summary, tags, notes, and next-send time. Contact opt-out flags (`optedOut` / `doNotContact`) block new outbound SMS/WhatsApp queue requests. The dashboard exposes upcoming queued sends, today's open tasks, recent calls and message activity. Reports aggregate queued, delivered, failed and reply counts for a requested period.
+`GET /api/v1/crm/analytics/performance` accepts optional ISO-8601 `periodStart` and `periodEnd` query parameters; both default to the last seven days, and periods longer than 366 days are rejected. It returns aggregate counts for call direction and observed states, calls ending with or without an observed active state, connected-call duration where both timestamps exist, tasks, and outbox statuses. The endpoint returns no contact rows or phone numbers. It does not infer why a call ended or whether a message was truly delivered. The analytics agent receives this aggregate when Gemini generates a report proposal.
+
+Contact fields include name, phone, personal/professional email, job title, company, previous messages, previous-call summary, tags, notes, and next-send time. Contact opt-out flags (`optedOut` / `doNotContact`) block new outbound SMS/WhatsApp queue requests. The dashboard exposes upcoming queued sends, today's open tasks, recent calls and message activity. Reports aggregate queued, delivered, failed and reply counts for a requested period and include gateway-call metadata when available.
 
 **Delivery and publishing safety:** SMS, WhatsApp, and call endpoints currently create persistent queued jobs only. They do not contact a carrier, WhatsApp Business provider, or SIP endpoint until a provider adapter and credentials are configured. Inbound webhooks require `VOICX_MESSAGING_WEBHOOK_TOKEN` (at least 32 characters). The webhook stores inbound messages; automatic replies require a configured provider adapter and an explicitly enabled automation policy. Haraj and website routes create drafts only; no automated login or publishing is performed. This avoids claiming a message was sent or an advert was published when it was not.
 

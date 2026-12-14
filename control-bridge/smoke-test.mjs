@@ -109,6 +109,14 @@ try {
   assert.equal(storedEvents.events[0].status, "active");
   assert.equal("phone" in storedEvents.events[0], false);
 
+  r = await request("/api/v1/crm/analytics/performance", admin);
+  assert.equal(r.status, 200);
+  const performance = await r.json();
+  assert.equal(performance.metrics.gatewayCalls.callsObserved, 1);
+  assert.equal(performance.metrics.gatewayCalls.activeEvents, 1);
+  r = await request("/api/v1/crm/analytics/performance?periodStart=bad", admin);
+  assert.equal(r.status, 400, "analytics queries reject malformed periods");
+
   r = await request("/api/v1/devices/test-01/commands/next", deviceToken);
   assert.equal(r.status, 200);
   const polled = await r.json();
@@ -282,7 +290,10 @@ try {
     method: "POST", body: JSON.stringify({ periodStart: new Date(Date.now() - 86400000).toISOString(), periodEnd: new Date(Date.now() + 1000).toISOString() })
   });
   assert.equal(r.status, 201, "marketing report generation");
-  assert.ok((await r.json()).report.metrics);
+  const report = (await r.json()).report;
+  assert.ok(report.metrics);
+  assert.equal(report.metrics.gatewayCalls.callsObserved, 1,
+    "saved CRM reports should include gateway call activity in the selected period");
 
   r = await request("/api/v1/crm/publications/haraj", admin, {
     method: "POST", body: JSON.stringify({ title: "Listing", content: "Draft content" })

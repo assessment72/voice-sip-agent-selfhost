@@ -77,3 +77,19 @@ test("invalid generated actions are rejected before they can become reviewable r
   assert.equal(status, 400);
   assert.equal(output.error, "agent_action_not_allowed");
 });
+
+test("analytics generation receives aggregate performance metrics without contact identifiers", async () => {
+  let received;
+  const { status, output } = await invoke({ agent: "analytics", goal: "Summarize performance" }, async input => {
+    received = input;
+    return { summary: "Review the performance figures", proposal: { type: "report.create", summary: "Review performance" } };
+  });
+  assert.equal(status, 202);
+  assert.match(received.context, /Aggregated operational metrics:/);
+  const aggregateText = received.context.split("Aggregated operational metrics: ")[1];
+  const aggregate = JSON.parse(aggregateText);
+  assert.equal(aggregate.contactsTotal, 1);
+  assert.equal(aggregate.gatewayCalls.callsObserved, 0);
+  assert.equal("phone" in aggregate, false);
+  assert.equal(output.run.status, "awaiting_approval");
+});
