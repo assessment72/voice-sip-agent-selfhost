@@ -51,6 +51,9 @@ class GatewayService : Service() {
     private val panelSessions = java.util.concurrent.ConcurrentHashMap<Long, PanelSession>()
     private var bridgeHeartbeatJob: Job? = null
     private var bridgeCommandJob: Job? = null
+    private var bridgeEventJob: Job? = null
+    private val pendingCallEvents = java.util.concurrent.ConcurrentLinkedQueue<io.github.sparkcyf.voicesipagent.telephony.GatewayCallEvent>()
+    private var bridgeDestination: String? = null
     private var foreground = false
     private val campaignTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
     private fun campaignTime(value: String): Long? = runCatching {
@@ -174,6 +177,9 @@ class GatewayService : Service() {
         bridgeHeartbeatJob = null
         bridgeCommandJob?.cancel()
         bridgeCommandJob = null
+        bridgeEventJob?.cancel()
+        bridgeEventJob = null
+        GatewayRuntime.get(this).onGatewayCallEvent = null
         // Interrupt blocking getUpdates before cancelling its coroutine. HttpURLConnection
         // is not cancellation-aware while running on Dispatchers.IO.
         telegramClient?.cancelPoll()
@@ -191,12 +197,15 @@ class GatewayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        GatewayRuntime.get(this).onForegroundStopped(runtimeToken)
+        val runtime = GatewayRuntime.get(this)
+        runtime.onGatewayCallEvent = null
+        runtime.onForegroundStopped(runtimeToken)
         unregisterReceiver(roleReceiver)
         bridgeSettingsJob?.cancel()
         telegramSettingsJob?.cancel()
         bridgeHeartbeatJob?.cancel()
         bridgeCommandJob?.cancel()
+        bridgeEventJob?.cancel()
         telegramClient?.cancelPoll()
         telegramCommandJob?.cancel()
         telegramClient = null
@@ -213,16 +222,47 @@ class GatewayService : Service() {
      */
     private fun syncControlBridge(settings: GatewaySettings) {
         val runtime = GatewayRuntime.get(this)
+        val destination = settings.controlBridgeUrl.trim().trimEnd('/')
+            .takeIf { it.isNotBlank() }?.plus("/" + settings.controlBridgeDeviceId)
+        if (bridgeDestination != destination) {
+            pendingCallEvents.clear()
+            bridgeDestination = destination
+        }
         bridgeHeartbeatJob?.cancel()
         bridgeHeartbeatJob = null
         bridgeCommandJob?.cancel()
         bridgeCommandJob = null
+        bridgeEventJob?.cancel()
+        bridgeEventJob = null
+        runtime.onGatewayCallEvent = null
         if (!foreground || settings.controlBridgeUrl.isBlank()) return
         val client = runCatching {
             ControlBridgeClient(settings.controlBridgeUrl, settings.controlBridgeDeviceId, settings.controlBridgeToken)
         }.getOrElse {
             AppLog.w("Voicx bridge configuration invalid: ${it.javaClass.simpleName}")
             return
+        }
+        runtime.onGatewayCallEvent = { event ->
+            if (pendingCallEvents.size >= 1_000) pendingCallEvents.poll()
+            pendingCallEvents.offer(event)
+        }
+        bridgeEventJob = scope.launch {
+            while (isActive && foreground) {
+                val event = pendingCallEvents.peek()
+                if (event == null) {
+                    delay(1_000)
+                    continue
+                }
+                try {
+                    withContext(Dispatchers.IO) { client.reportCallEvent(event) }
+                    pendingCallEvents.poll()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.w("Voicx call event delivery failed: ${e.javaClass.simpleName}")
+                    delay(5_000)
+                }
+            }
         }
         bridgeHeartbeatJob = scope.launch {
             while (isActive && foreground) {

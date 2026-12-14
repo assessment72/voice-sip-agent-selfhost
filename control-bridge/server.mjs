@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { handleCrmRoute } from "./crm-routes.mjs";
 import { handleOrchestratorRoute } from "./orchestrator-routes.mjs";
+import { generateAgentProposal } from "./gemini-agent.mjs";
 import { parseTelegramAdminIds } from "./policies.mjs";
 import { attachGeminiLiveRelay } from "./gemini-live-relay.mjs";
 
@@ -281,6 +282,42 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, serverTime: new Date().toISOString() });
     }
 
+    m = routeMatch(p, /^\/api\/v1\/devices\/([^/]+)\/events$/);
+    if (req.method === "POST" && m) {
+      const id = decodeURIComponent(m[1]);
+      if (!authDevice(req, id)) return json(res, 401, { error: "unauthorized" });
+      const b = await body(req);
+      const eventFields = new Set(["eventId", "callId", "status", "direction", "occurredAt"]);
+      if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some(key => !eventFields.has(key)))
+        return json(res, 400, { error: "invalid_call_event_shape" });
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      if (!uuid.test(String(b.eventId || "")) || !uuid.test(String(b.callId || "")))
+        return json(res, 400, { error: "eventId_and_callId_must_be_UUIDs" });
+      if (!new Set(["ringing", "connecting", "active", "ended"]).has(b.status))
+        return json(res, 400, { error: "invalid_call_status" });
+      if (!new Set(["incoming", "outgoing"]).has(b.direction))
+        return json(res, 400, { error: "invalid_call_direction" });
+      const occurredAt = typeof b.occurredAt === "string" && Number.isFinite(Date.parse(b.occurredAt))
+        ? new Date(b.occurredAt).toISOString() : null;
+      if (!occurredAt) return json(res, 400, { error: "invalid_occurredAt" });
+      state.deviceEvents ||= [];
+      const previous = state.deviceEvents.find(event => event.deviceId === id && event.eventId === b.eventId);
+      if (previous) {
+        const same = previous.callId === b.callId && previous.status === b.status &&
+          previous.direction === b.direction && previous.occurredAt === occurredAt;
+        return same ? json(res, 200, { event: previous, deduplicated: true })
+          : json(res, 409, { error: "event_id_conflict" });
+      }
+      const event = { eventId: b.eventId, deviceId: id, callId: b.callId,
+        type: "gateway.call.state", status: b.status, direction: b.direction,
+        occurredAt, receivedAt: new Date().toISOString() };
+      state.deviceEvents.push(event);
+      if (state.deviceEvents.length > 10_000) state.deviceEvents.splice(0, state.deviceEvents.length - 10_000);
+      audit("device.call.event", id, { eventId: event.eventId, callId: event.callId, status: event.status });
+      await save();
+      return json(res, 202, { event });
+    }
+
     m = routeMatch(p, /^\/api\/v1\/devices\/([^/]+)\/commands\/next$/);
     if (req.method === "GET" && m) {
       const id = decodeURIComponent(m[1]);
@@ -385,7 +422,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (await handleOrchestratorRoute(req, res, url, {
-      state, save, audit, authAdmin, body
+      state, save, audit, authAdmin, body, generateProposal: generateAgentProposal
     })) return;
 
     if (await handleCrmRoute(req, res, url, {

@@ -24,6 +24,8 @@ import io.github.sparkcyf.voicesipagent.voice.redactNumber
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Executor
+import java.time.Instant
+import java.util.UUID
 
 /**
  * The phone's cellular line as a [CallEndpoint], driven through the companion InCallService.
@@ -51,11 +53,14 @@ class CellularEndpoint(
     /** Legs we own, keyed by Telecom call. Main thread only. */
     private val legs = HashMap<Call, CellularLeg>()
     private val observed = LinkedHashMap<Call, Call.Callback>()
+    private val eventCallIds = HashMap<Call, String>()
+    private val lastEventStates = HashMap<Call, String>()
     private val mute = MuteLease<CellularLeg, GatewayInCallService>(
         { it.microphoneMuted }, { svc, value -> svc.setMuted(value) })
     @Volatile private var closed = false
     @Volatile var hasCalls = false; private set
     var onCallsChanged: ((CallSnapshot) -> Unit)? = null
+    var onOwnedCallEvent: ((GatewayCallEvent) -> Unit)? = null
 
     /** Outbound placements waiting for Telecom's onCallAdded. Main thread only. */
     private val pending = ArrayList<Pending>()
@@ -177,8 +182,8 @@ class CellularEndpoint(
         if (source !== service || closed) return
         if (observed.containsKey(call)) return
         val watcher = object : Call.Callback() {
-            override fun onStateChanged(call: Call, state: Int) { reconcileCalls(); reportCalls() }
-            override fun onDetailsChanged(call: Call, details: Call.Details) { reconcileCalls(); reportCalls() }
+            override fun onStateChanged(call: Call, state: Int) { reconcileCalls(); reportCalls(); reportOwnedCallState(call) }
+            override fun onDetailsChanged(call: Call, details: Call.Details) { reconcileCalls(); reportCalls(); reportOwnedCallState(call) }
         }
         observed[call] = watcher
         call.registerCallback(watcher, main)
@@ -214,17 +219,21 @@ class CellularEndpoint(
             }
             else -> log("ignoring call with unknown direction")
         }
-        reconcileCalls(); reportCalls()
+        reconcileCalls(); reportCalls(); reportOwnedCallState(call)
     }
 
     internal fun onCallRemoved(source: GatewayInCallService, call: Call) {
         if (source !== service) return
+        if (call in legs) reportOwnedCallEvent(call, "ended")
         observed.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
         legs.remove(call)?.onRemoved()
+        eventCallIds.remove(call)
+        lastEventStates.remove(call)
         reportCalls()
     }
 
     internal fun onLegEnded(leg: CellularLeg) {
+        leg.call?.takeIf { legs[it] === leg }?.let { reportOwnedCallEvent(it, "ended") }
         legs.entries.removeAll { it.value === leg }
         // Keep a cancelled placement match until Telecom reports it or the timeout expires,
         // so a late owned call is disconnected rather than mistaken for a manual call.
@@ -297,6 +306,29 @@ class CellularEndpoint(
         onCallsChanged?.invoke(CallSnapshot(live.size, live.any { it.telecomState == Call.STATE_RINGING },
             live.count { it in legs }, if (live.isEmpty()) "No cellular call" else
                 live.joinToString { if (it in legs) "Gateway call: ${stateLabel(it.telecomState)}" else "Other call: ${stateLabel(it.telecomState)}" }))
+    }
+
+    private fun reportOwnedCallState(call: Call) {
+        if (call !in legs) return
+        val state = when (call.telecomState) {
+            Call.STATE_RINGING -> "ringing"
+            Call.STATE_ACTIVE -> "active"
+            Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING -> "ended"
+            else -> "connecting"
+        }
+        reportOwnedCallEvent(call, state)
+    }
+
+    private fun reportOwnedCallEvent(call: Call, state: String) {
+        val leg = legs[call] ?: return
+        if (lastEventStates[call] == state) return
+        lastEventStates[call] = state
+        val callId = eventCallIds.getOrPut(call) { UUID.randomUUID().toString() }
+        onOwnedCallEvent?.invoke(GatewayCallEvent(
+            eventId = UUID.randomUUID().toString(), callId = callId, status = state,
+            direction = if (leg.direction == LegDirection.INBOUND) "incoming" else "outgoing",
+            occurredAt = Instant.now().toString(),
+        ))
     }
 
     private fun sameNumber(a: String, b: String): Boolean {
@@ -376,3 +408,11 @@ class CellularEndpoint(
 
 data class CallSnapshot(val count: Int = 0, val incoming: Boolean = false, val owned: Int = 0,
     val summary: String = "No cellular call")
+
+data class GatewayCallEvent(
+    val eventId: String,
+    val callId: String,
+    val status: String,
+    val direction: String,
+    val occurredAt: String,
+)

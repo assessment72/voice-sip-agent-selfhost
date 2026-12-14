@@ -35,6 +35,7 @@ Send `Authorization: Bearer $VOICX_ADMIN_TOKEN`.
 - `POST /api/v1/devices/command` — queue an allow-listed command
 - `GET /api/v1/commands/{commandId}` — inspect command state
 - `GET /api/v1/audit` — recent audit events
+- `GET /api/v1/orchestrator/device-events` — inspect metadata-only gateway call-state events
 
 Example:
 
@@ -62,8 +63,10 @@ Device requests use that device's own bearer token.
 - `POST /api/v1/devices/{deviceId}/commands/{commandId}/result` with
   `{"status":"succeeded","result":{"serviceState":"running"}}` or
   `{"status":"failed","error":"permission_denied"}`
+- `POST /api/v1/devices/{deviceId}/events` with a call-state event such as
+  `{"eventId":"0193a4b7-5c2d-7e1f-8a33-123456789abc","callId":"0193a4b7-5c2d-7e1f-8a33-abcdefabcdef","status":"active","direction":"incoming","occurredAt":"2026-12-14T01:30:00Z"}`
 
-The Android source includes an opt-in `ControlBridgeClient` with authenticated heartbeat, command polling, and result reporting. The device token is encrypted using Android Keystore. `GatewayService` reports heartbeat every 30 seconds and polls the local command queue every 8 seconds while its persistent foreground host is running. The approved command adapter supports only `service.status`, `service.start`, and `service.stop`; start/stop change the phone's SIP/call-takeover switch, while the foreground control host remains alive so it can be started again. It does not initiate or terminate real calls, and it does not change audio settings remotely.
+The Android source includes an opt-in `ControlBridgeClient` with authenticated heartbeat, command polling, result reporting, and gateway-owned call-state events. Event payloads contain only UUIDs, call direction, state, and timestamps; they exclude phone numbers, call audio, transcripts, and message content. The bridge associates each event with its configured device ID, so records are pseudonymous rather than fully anonymous. Events are accepted only with the device's bearer token, and repeated `eventId` values are deduplicated. The Android endpoint emits events only for calls owned by `CellularEndpoint`; manually placed or unrelated calls are excluded. Failed sends retry the same event ID while the service runs, using an in-memory queue capped at 1,000 events. Process termination before delivery can lose pending events. The device token is encrypted using Android Keystore. `GatewayService` reports heartbeat every 30 seconds and polls the local command queue every 8 seconds while its persistent foreground host is running. The approved command adapter supports only `service.status`, `service.start`, and `service.stop`; start/stop change the phone's SIP/call-takeover switch, while the foreground control host remains alive so it can be started again. Event reporting does not initiate or terminate calls, and the bridge does not change audio settings remotely.
 
 ### Optional Gemini Live Opus relay
 
@@ -162,7 +165,7 @@ Contact fields include name, phone, personal/professional email, job title, comp
 
 All routes require the admin bearer token. The bridge persists agent runs, approval decisions, CRM records, and events in the same atomic JSON store. The agent registry is `GET /api/v1/orchestrator/agents`; supported keys are `sales`, `marketing`, `lead_qualification`, `follow_up`, and `analytics`.
 
-`POST /api/v1/orchestrator/runs` accepts a structured proposal produced by the calling agent/orchestrator. It validates the agent/action pairing and records a run as `awaiting_approval` or `blocked`. It does not call an LLM itself. Example:
+`POST /api/v1/orchestrator/runs` accepts a structured proposal produced by the caller, or generates one with Gemini when `proposal` is omitted. Generated proposals are validated and recorded as `awaiting_approval` or `blocked`; external actions still require explicit human approval. Example with a caller-supplied proposal:
 
 ```json
 {
@@ -181,4 +184,15 @@ All routes require the admin bearer token. The bridge persists agent runs, appro
 
 Contacts may carry a `consent` object with explicit boolean keys such as `{"sms":true,"whatsapp":false,"call":true}`. SMS/WhatsApp and call proposals are blocked unless the matching channel consent is true; `optedOut` and `doNotContact` always block them. Consent records must reflect the actual customer permission and its lawful basis.
 
-This slice establishes the API, persistence, policy gate, and reviewable event trail. The bridge does not yet run model inference, generate proposals, deliver messages, or start calls. Approved external actions remain in CRM's queue with `provider: not_configured`; the Android gateway still has no call-job consumer, and the existing outbound SIP route remains HTTP 501. Device event ingestion and model/provider integrations are later steps.
+### Gemini proposal generation
+
+Gemini generation is disabled unless explicitly enabled. Set `GEMINI_AGENT_ENABLED=true` and provide the bridge's `GEMINI_API_KEY`; `GEMINI_AGENT_MODEL` selects the model and defaults to `gemini-3.8-flash`. `GEMINI_AGENT_INCLUDE_CRM_CONTEXT` defaults to `false`. When false, the model receives the request goal/context and only minimal CRM data needed for the selected contact's consent and opt-out checks. Set it to `true` only when the additional contact name, company, job title, tags, previous-call summary, and notes may be sent to Google. Never put customer secrets or real API keys in goal/context, and never commit the Gemini key. The bridge does not load `.env` files automatically.
+
+```bash
+export GEMINI_API_KEY='your-private-Gemini-key'
+export GEMINI_AGENT_ENABLED='true'
+export GEMINI_AGENT_MODEL='gemini-3.8-flash'
+export GEMINI_AGENT_INCLUDE_CRM_CONTEXT='false'
+```
+
+The bridge sends the goal/context and permitted CRM fields to Google's Gemini API to produce schema-constrained JSON. Google's [Gemini 3.8 Flash model page](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) says Free Tier submissions may be used to improve Google products; the page says Paid Tier submissions are not. Do not send customer data using Free Tier unless your organization's privacy rules permit it. Review Google's current terms before enabling the feature. Gemini output is a proposal only; the API still validates the action, checks consent, and waits for human approval. Approval only queues CRM records. SMS/WhatsApp and call jobs remain `provider: not_configured`; this implementation does not deliver messages, execute call jobs, or activate the outbound SIP route, which remains HTTP 501.

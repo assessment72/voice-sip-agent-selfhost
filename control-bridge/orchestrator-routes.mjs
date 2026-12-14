@@ -42,6 +42,7 @@ function validateProposal(agent, proposal) {
     if (!clean(proposal.brief, 1000)) return "call_brief_required";
   } else if (proposal.type === "report.create") {
     if (!clean(proposal.summary, 4000)) return "report_summary_required";
+    if (proposal.summary !== undefined && typeof proposal.summary !== "string") return "invalid_report_summary";
     if (proposal.metrics !== undefined && (typeof proposal.metrics !== "object" || Array.isArray(proposal.metrics))) return "invalid_metrics";
   }
   return null;
@@ -142,6 +143,11 @@ export async function handleOrchestratorRoute(req, res, url, ctx) {
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") || 100)));
     return send(res, 200, { events: crm.events.slice(-limit).reverse() });
   }
+  if (req.method === "GET" && segments[0] === "device-events" && !segments[1]) {
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") || 100)));
+    const events = (ctx.state.deviceEvents || []).slice(-limit).reverse();
+    return send(res, 200, { events });
+  }
 
   if (req.method === "POST" && segments[0] === "runs" && !segments[1]) {
     const body = await ctx.body(req);
@@ -149,12 +155,40 @@ export async function handleOrchestratorRoute(req, res, url, ctx) {
     if (!AGENTS[agent]) return fail(res, 400, "unknown_agent");
     const goal = clean(body.goal, 1000);
     if (!goal) return fail(res, 400, "goal_required");
-    const proposalError = validateProposal(agent, body.proposal);
+    let proposal = body.proposal;
+    let modelSummary = "";
+    if (proposal === undefined) {
+      const requestedContactId = clean(body.contactId, 100);
+      const contact = requestedContactId ? crm.contacts.find(item => item.id === requestedContactId) : null;
+      if (requestedContactId && !contact) return fail(res, 404, "contact_not_found");
+      const crmContext = process.env.GEMINI_AGENT_INCLUDE_CRM_CONTEXT === "true" && contact ? {
+        id: contact.id, name: clean(contact.name, 120), company: clean(contact.company, 120),
+        jobTitle: clean(contact.jobTitle, 120), tags: Array.isArray(contact.tags) ? contact.tags.slice(0, 20) : [],
+        previousCallSummary: clean(contact.previousCallSummary, 1000), notes: clean(contact.notes, 1000),
+        optedOut: contact.optedOut === true, doNotContact: contact.doNotContact === true,
+        consent: contact.consent || {}
+      } : (contact ? { id: contact.id, consent: contact.consent || {},
+        optedOut: contact.optedOut === true, doNotContact: contact.doNotContact === true } : null);
+      try {
+        const generated = await ctx.generateProposal({
+          agent, goal: clean(body.goal, 1000), context: clean(body.context, 4000), crmContext
+        });
+        proposal = generated.proposal;
+        modelSummary = clean(generated.summary, 1000);
+        if (requestedContactId && !proposal.contactId) proposal.contactId = requestedContactId;
+      } catch (error) {
+        const reason = String(error?.message || "");
+        const status = ["gemini_agent_disabled", "gemini_agent_missing_api_key"].includes(reason) ? 503 : 502;
+        return fail(res, status, status === 503 ? reason : "agent_generation_failed");
+      }
+    }
+    const proposalError = validateProposal(agent, proposal);
     if (proposalError) return fail(res, 400, proposalError);
-    const decision = policyDecision(crm, body.proposal);
+    const decision = policyDecision(crm, proposal);
     const run = {
-      id: randomUUID(), agent, goal, contactId: clean(body.proposal.contactId, 100) || null,
-      proposal: body.proposal, status: decision.allowed ? "awaiting_approval" : "blocked",
+      id: randomUUID(), agent, goal, contactId: clean(proposal.contactId, 100) || null,
+      ...(modelSummary ? { summary: modelSummary } : {}),
+      proposal, status: decision.allowed ? "awaiting_approval" : "blocked",
       policy: { allowed: decision.allowed, reason: decision.reason || "human_approval_required" },
       createdAt: nowIso()
     };

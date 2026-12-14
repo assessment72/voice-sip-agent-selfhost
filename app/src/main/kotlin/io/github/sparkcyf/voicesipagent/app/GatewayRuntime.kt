@@ -271,6 +271,7 @@ class GatewayRuntime private constructor(context: Context) {
     )
     @Volatile var onAiReport: ((List<String>) -> Unit)? = null
     @Volatile var onAdminAlert: ((String) -> Unit)? = null
+    @Volatile var onGatewayCallEvent: ((io.github.sparkcyf.voicesipagent.telephony.GatewayCallEvent) -> Unit)? = null
     /** Built-in SIP user agent. */
     @Volatile private var sip: CallEndpoint? = null
     @Volatile private var bridge: CallBridge? = null
@@ -357,6 +358,7 @@ class GatewayRuntime private constructor(context: Context) {
     fun start() = worker.execute {
         if (started) return@execute
         started = true
+        cellular.onOwnedCallEvent = { event -> onGatewayCallEvent?.invoke(event) }
         cellular.onCallsChanged = { snapshot ->
             _health.update { it.copy(calls = snapshot, inCallServiceBound = CellularEndpoint.isInCallServiceBound) }
             worker.execute {

@@ -1,5 +1,6 @@
 package io.github.sparkcyf.voicesipagent.app
 
+import io.github.sparkcyf.voicesipagent.telephony.GatewayCallEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -46,6 +47,21 @@ internal class ControlBridgeClient(
             .put("serviceState", serviceState)
             .put("appVersion", appVersion.take(40))
         return request("POST", "/api/v1/devices/$deviceId/heartbeat", body)
+    }
+
+    fun reportCallEvent(event: GatewayCallEvent): JSONObject {
+        require(runCatching { UUID.fromString(event.eventId) }.isSuccess) { "Invalid event id" }
+        require(runCatching { UUID.fromString(event.callId) }.isSuccess) { "Invalid call id" }
+        require(event.status in setOf("ringing", "connecting", "active", "ended")) { "Invalid call state" }
+        require(event.direction in setOf("incoming", "outgoing")) { "Invalid call direction" }
+        require(runCatching { java.time.Instant.parse(event.occurredAt) }.isSuccess) { "Invalid event timestamp" }
+        val body = JSONObject()
+            .put("eventId", event.eventId)
+            .put("callId", event.callId)
+            .put("status", event.status)
+            .put("direction", event.direction)
+            .put("occurredAt", event.occurredAt)
+        return request("POST", "/api/v1/devices/$deviceId/events", body)
     }
 
     fun pollCommands(): List<JSONObject> {

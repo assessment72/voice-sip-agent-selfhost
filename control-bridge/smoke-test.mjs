@@ -17,6 +17,7 @@ const port = 19000 + Math.floor(Math.random() * 10000);
 const child = spawn(process.execPath, [new URL("./server.mjs", import.meta.url).pathname], {
   env: { ...process.env, HOST: "127.0.0.1", PORT: String(port),
     VOICX_ADMIN_TOKEN: admin,
+    GEMINI_AGENT_ENABLED: "false",
     VOICX_DEVICES: JSON.stringify([{ id: "test-01", name: "Test handset", token: deviceToken }]),
     VOICX_STORE: path.join(dir, "store.json") },
   stdio: "ignore"
@@ -65,6 +66,49 @@ try {
   });
   assert.equal(r.status, 200);
 
+  const callEvent = {
+    eventId: "0193a4b7-5c2d-7e1f-8a33-123456789abc",
+    callId: "0193a4b7-5c2d-7e1f-8a33-abcdefabcdef",
+    status: "active", direction: "incoming", occurredAt: new Date().toISOString()
+  };
+  r = await request("/api/v1/devices/test-01/events", "wrong-device-token", {
+    method: "POST", body: JSON.stringify(callEvent)
+  });
+  assert.equal(r.status, 401, "device events require the registered per-device token");
+
+  r = await request("/api/v1/devices/test-01/events", deviceToken, {
+    method: "POST", body: JSON.stringify({ ...callEvent, status: "connected" })
+  });
+  assert.equal(r.status, 400, "call event status must be one of the documented states");
+  r = await request("/api/v1/devices/test-01/events", deviceToken, {
+    method: "POST", body: JSON.stringify({ ...callEvent, direction: "sideways" })
+  });
+  assert.equal(r.status, 400, "call event direction must be validated");
+  r = await request("/api/v1/devices/test-01/events", deviceToken, {
+    method: "POST", body: JSON.stringify({ ...callEvent, phone: "+967700000000" })
+  });
+  assert.equal(r.status, 400, "personal data fields are not part of the event protocol");
+  r = await request("/api/v1/devices/test-01/events", deviceToken, {
+    method: "POST", body: JSON.stringify({ ...callEvent, occurredAt: "not-a-date" })
+  });
+  assert.equal(r.status, 400, "event timestamps must be parseable");
+
+  r = await request("/api/v1/devices/test-01/events", deviceToken, {
+    method: "POST", body: JSON.stringify(callEvent)
+  });
+  assert.equal(r.status, 202);
+  r = await request("/api/v1/devices/test-01/events", deviceToken, {
+    method: "POST", body: JSON.stringify(callEvent)
+  });
+  assert.equal(r.status, 200, "replayed event IDs should be acknowledged idempotently");
+  assert.equal((await r.json()).deduplicated, true);
+  r = await request("/api/v1/orchestrator/device-events", admin);
+  assert.equal(r.status, 200);
+  const storedEvents = await r.json();
+  assert.equal(storedEvents.events.length, 1, "replayed call events must not be stored twice");
+  assert.equal(storedEvents.events[0].status, "active");
+  assert.equal("phone" in storedEvents.events[0], false);
+
   r = await request("/api/v1/devices/test-01/commands/next", deviceToken);
   assert.equal(r.status, 200);
   const polled = await r.json();
@@ -101,6 +145,12 @@ try {
   assert.equal(r.status, 200, "agent registry must be available to authenticated admins");
   assert.deepEqual((await r.json()).agents.map(agent => agent.id),
     ["sales", "marketing", "lead_qualification", "follow_up", "analytics"]);
+
+  r = await request("/api/v1/orchestrator/runs", admin, {
+    method: "POST", body: JSON.stringify({ agent: "sales", goal: "Draft a follow-up", context: "No customer data" })
+  });
+  assert.equal(r.status, 503, "model-backed proposals stay disabled until explicitly configured");
+  assert.equal((await r.json()).error, "gemini_agent_disabled");
 
   r = await request("/api/v1/orchestrator/runs", admin, {
     method: "POST", body: JSON.stringify({ agent: "sales", goal: "Follow up", proposal: {
