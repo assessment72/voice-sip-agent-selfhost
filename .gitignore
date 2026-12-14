@@ -32,3 +32,7 @@ sip-pjsua2/src/.generated-stage.*/
 
 # Node dependencies
 node_modules/
+
+# Local deployment secrets
+.env
+deploy/local/.env
