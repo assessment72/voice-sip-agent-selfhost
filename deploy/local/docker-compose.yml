@@ -74,34 +74,6 @@ services:
         logging:
           level: info
 
-  control-bridge:
-    build:
-      context: ../../control-bridge
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    env_file:
-      - .env
-    environment:
-      NODE_ENV: production
-      HOST: 0.0.0.0
-      PORT: 8787
-      VOICX_STORE: /data/voicx-store.json
-    ports:
-      - "${BRIDGE_BIND_IP:-127.0.0.1}:8787:8787"
-    volumes:
-      - bridge_data:/data
-    security_opt:
-      - no-new-privileges:true
-    read_only: true
-    tmpfs:
-      - /tmp
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
   ollama:
     image: ollama/ollama:latest
     profiles: ["local-ai"]
@@ -115,6 +87,5 @@ services:
 
 volumes:
   redis_data:
-  bridge_data:
   livekit_config:
   ollama_data:
