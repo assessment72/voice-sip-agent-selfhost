@@ -5,6 +5,8 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     network_mode: host
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     command:
       - redis-server
       - --bind
@@ -106,6 +108,8 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:11434:11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
     volumes:
       - ollama_data:/root/.ollama
 
