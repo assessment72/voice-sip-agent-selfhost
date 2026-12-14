@@ -14,6 +14,10 @@ function ok(res, status, value) {
 }
 function id() { return crypto.randomUUID(); }
 function cleanString(value, max = 500) { return typeof value === "string" ? value.trim().slice(0, max) : ""; }
+function validConsent(value) {
+  return value == null || (typeof value === "object" && !Array.isArray(value) &&
+    Object.entries(value).every(([key, granted]) => ["sms", "whatsapp", "call", "email"].includes(key) && typeof granted === "boolean"));
+}
 function phoneKey(value) {
   let digits = cleanString(value, 40).replace(/\D/g, "");
   if (digits.startsWith("00")) digits = digits.slice(2);
@@ -58,7 +62,7 @@ export async function handleCrmRoute(req, res, url, ctx) {
   }
 
   const specs = {
-    contacts: ["contacts", ["name","phone","email","jobTitle","company","professionalEmail","previousMessages","previousCallSummary","nextSendAt","tags","notes","optedOut","doNotContact"]],
+    contacts: ["contacts", ["name","phone","email","jobTitle","company","professionalEmail","previousMessages","previousCallSummary","nextSendAt","tags","notes","optedOut","doNotContact","consent"]],
     filters: ["filters", ["name","description","rules","enabled"]],
     tasks: ["tasks", ["title","description","dueAt","status","priority","contactId","channel"]],
     automations: ["automations", ["name","channel","trigger","enabled","config","replyPolicy"]],
@@ -87,6 +91,7 @@ export async function handleCrmRoute(req, res, url, ctx) {
       for (const field of fields) if (b[field] !== undefined) record[field] = b[field];
       if (resource === "contacts" && (!cleanString(record.name, 160) || !cleanString(record.phone, 40)))
         return fail(res, 400, "contact_name_and_phone_required"), true;
+      if (resource === "contacts" && !validConsent(record.consent)) return fail(res, 400, "invalid_contact_consent"), true;
       if (resource === "tasks" && !cleanString(record.title, 200)) return fail(res, 400, "task_title_required"), true;
       crm[key].push(record);
       ctx.audit("crm." + resource + ".created", "api-client", { recordId: record.id });
@@ -101,6 +106,7 @@ export async function handleCrmRoute(req, res, url, ctx) {
     if (index < 0) return fail(res, 404, "not_found"), true;
     if (req.method === "DELETE") crm[key].splice(index, 1);
     else {
+      if (resource === "contacts" && b.consent !== undefined && !validConsent(b.consent)) return fail(res, 400, "invalid_contact_consent"), true;
       for (const field of fields) if (b[field] !== undefined) crm[key][index][field] = b[field];
       crm[key][index].updatedAt = new Date().toISOString();
       if (resource === "contacts" &&
@@ -149,8 +155,10 @@ export async function handleCrmRoute(req, res, url, ctx) {
     const recipientContact = contact || crm.contacts.find(x => phoneKey(x.phone) === phoneKey(recipient));
     const scheduledAt = b.scheduledAt || new Date().toISOString();
     if (Number.isNaN(Date.parse(scheduledAt))) return fail(res, 400, "invalid_scheduled_at"), true;
+    if (!recipientContact) return fail(res, 409, "contact_consent_record_required"), true;
     if (recipientContact?.doNotContact === true || recipientContact?.optedOut === true)
       return fail(res, 409, "contact_opted_out"), true;
+    if (recipientContact.consent?.[channel] !== true) return fail(res, 409, "channel_consent_required"), true;
     const idempotencyKey = cleanString(req.headers["idempotency-key"] || b.idempotencyKey, 128);
     if (idempotencyKey) {
       const existing = crm.outbox.find(x => x.idempotencyKey === idempotencyKey);

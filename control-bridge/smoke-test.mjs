@@ -91,11 +91,68 @@ try {
     method: "POST", body: JSON.stringify({ name: "Test Customer", phone: "+967700000001",
       email: "customer@example.test", jobTitle: "Engineer", company: "Example Co",
       professionalEmail: "work@example.test", previousMessages: [], previousCallSummary: "Initial call",
-      nextSendAt: "2026-12-01T10:00:00Z" })
+      nextSendAt: "2026-12-01T10:00:00Z", consent: { sms: false, call: false } })
   });
   assert.equal(r.status, 201, "CRM contact creation");
   const { contact } = await r.json();
   assert.equal(contact.phone, "+967700000001");
+
+  r = await request("/api/v1/orchestrator/agents", admin);
+  assert.equal(r.status, 200, "agent registry must be available to authenticated admins");
+  assert.deepEqual((await r.json()).agents.map(agent => agent.id),
+    ["sales", "marketing", "lead_qualification", "follow_up", "analytics"]);
+
+  r = await request("/api/v1/orchestrator/runs", admin, {
+    method: "POST", body: JSON.stringify({ agent: "sales", goal: "Follow up", proposal: {
+      type: "message.queue", channel: "sms", contactId: contact.id, body: "Sales follow-up"
+    } })
+  });
+  assert.equal(r.status, 202);
+  const blockedRun = (await r.json()).run;
+  assert.equal(blockedRun.status, "blocked", "channel consent must be checked before review");
+  assert.equal(blockedRun.policy.reason, "channel_consent_required");
+
+  r = await request("/api/v1/crm/sms", admin, {
+    method: "POST", body: JSON.stringify({ contactId: contact.id, message: "No consent" })
+  });
+  assert.equal(r.status, 409, "legacy CRM SMS route must enforce channel consent too");
+  assert.equal((await r.json()).error, "channel_consent_required");
+  r = await request("/api/v1/crm/calls", admin, {
+    method: "POST", body: JSON.stringify({ contactId: contact.id })
+  });
+  assert.equal(r.status, 409, "CRM call queue must enforce channel consent");
+  assert.equal((await r.json()).error, "channel_consent_required");
+
+  r = await request("/api/v1/crm/contacts/" + contact.id, admin, {
+    method: "PATCH", body: JSON.stringify({ consent: { sms: true, call: true } })
+  });
+  assert.equal(r.status, 200, "structured channel consent can be recorded");
+  r = await request("/api/v1/orchestrator/runs", admin, {
+    method: "POST", body: JSON.stringify({ agent: "sales", goal: "Send approved follow-up", proposal: {
+      type: "message.queue", channel: "sms", contactId: contact.id, body: "Sales follow-up"
+    } })
+  });
+  assert.equal(r.status, 202);
+  const salesRun = (await r.json()).run;
+  assert.equal(salesRun.status, "awaiting_approval");
+
+  r = await request("/api/v1/orchestrator/runs/" + salesRun.id + "/approve", admin, {
+    method: "POST", body: JSON.stringify({ decision: "approve" })
+  });
+  assert.equal(r.status, 202, "approved agent proposal is queued, not sent directly");
+  const approvedRun = await r.json();
+  assert.equal(approvedRun.run.status, "approved_queued");
+  assert.equal(approvedRun.delivery, "queued_only_provider_not_configured");
+
+  r = await request("/api/v1/orchestrator/runs/" + salesRun.id + "/approve", admin, {
+    method: "POST", body: JSON.stringify({ decision: "approve" })
+  });
+  assert.equal(r.status, 200, "repeated approval must reuse the original queue record");
+  assert.equal((await r.json()).deduplicated, true);
+
+  r = await request("/api/v1/orchestrator/events", admin);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).events.length, 1, "approval should create one auditable event");
 
   r = await request("/api/v1/crm/contacts/search", admin, {
     method: "POST", body: JSON.stringify({ query: "Test Customer" })
@@ -149,7 +206,7 @@ try {
   assert.equal(r.status, 200);
   const marketing = await r.json();
   assert.equal(marketing.contacts, 1);
-  assert.equal(marketing.sms, 1);
+  assert.equal(marketing.sms, 2);
 
   r = await request("/api/v1/crm/contacts/" + contact.id + "/messages", admin);
   assert.equal(r.status, 200, "contact message history route");

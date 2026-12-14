@@ -157,3 +157,28 @@ All routes below use `Authorization: Bearer $VOICX_ADMIN_TOKEN`. Data is stored 
 Contact fields include name, phone, personal/professional email, job title, company, previous messages, previous-call summary, tags, notes, and next-send time. Contact opt-out flags (`optedOut` / `doNotContact`) block new outbound SMS/WhatsApp queue requests. The dashboard exposes upcoming queued sends, today's open tasks, recent calls and message activity. Reports aggregate queued, delivered, failed and reply counts for a requested period.
 
 **Delivery and publishing safety:** SMS, WhatsApp, and call endpoints currently create persistent queued jobs only. They do not contact a carrier, WhatsApp Business provider, or SIP endpoint until a provider adapter and credentials are configured. Inbound webhooks require `VOICX_MESSAGING_WEBHOOK_TOKEN` (at least 32 characters). The webhook stores inbound messages; automatic replies require a configured provider adapter and an explicitly enabled automation policy. Haraj and website routes create drafts only; no automated login or publishing is performed. This avoids claiming a message was sent or an advert was published when it was not.
+
+## Agent Orchestrator API (first implementation slice)
+
+All routes require the admin bearer token. The bridge persists agent runs, approval decisions, CRM records, and events in the same atomic JSON store. The agent registry is `GET /api/v1/orchestrator/agents`; supported keys are `sales`, `marketing`, `lead_qualification`, `follow_up`, and `analytics`.
+
+`POST /api/v1/orchestrator/runs` accepts a structured proposal produced by the calling agent/orchestrator. It validates the agent/action pairing and records a run as `awaiting_approval` or `blocked`. It does not call an LLM itself. Example:
+
+```json
+{
+  "agent": "sales",
+  "goal": "Prepare a customer follow-up",
+  "proposal": {
+    "type": "message.queue",
+    "channel": "sms",
+    "contactId": "CRM_CONTACT_ID",
+    "body": "مرحباً، هل ترغب في معرفة تفاصيل العرض؟"
+  }
+}
+```
+
+`POST /api/v1/orchestrator/runs/{runId}/approve` with `{"decision":"approve"}` rechecks contact status and channel consent immediately before creating the CRM task, report, or outbox record. `POST /api/v1/orchestrator/runs/{runId}/reject` records a rejection. Repeated approval returns the existing record and does not enqueue a duplicate. Use `GET /api/v1/orchestrator/runs` and `GET /api/v1/orchestrator/events` to inspect outcomes.
+
+Contacts may carry a `consent` object with explicit boolean keys such as `{"sms":true,"whatsapp":false,"call":true}`. SMS/WhatsApp and call proposals are blocked unless the matching channel consent is true; `optedOut` and `doNotContact` always block them. Consent records must reflect the actual customer permission and its lawful basis.
+
+This slice establishes the API, persistence, policy gate, and reviewable event trail. The bridge does not yet run model inference, generate proposals, deliver messages, or start calls. Approved external actions remain in CRM's queue with `provider: not_configured`; the Android gateway still has no call-job consumer, and the existing outbound SIP route remains HTTP 501. Device event ingestion and model/provider integrations are later steps.
