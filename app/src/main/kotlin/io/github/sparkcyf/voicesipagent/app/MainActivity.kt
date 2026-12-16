@@ -674,6 +674,9 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
     var firebaseApplicationId by remember(cur) { mutableStateOf(cur.firebaseApplicationId) }
     var firebaseResult by remember { mutableStateOf("") }
     var smsApiKey by remember { mutableStateOf("") }
+    var smsSettingsResult by remember { mutableStateOf("") }
+    var smsSettingsBusy by remember { mutableStateOf(false) }
+    val smsSettingsScope = rememberCoroutineScope()
     var googleSheetsId by remember(cur) { mutableStateOf(cur.googleSheetsSpreadsheetId) }
     var googleSheetsResult by remember { mutableStateOf("") }
     var telegramTestRunning by remember { mutableStateOf(false) }
@@ -824,8 +827,45 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
         Text(rt.localDatabaseStatus(), style = MaterialTheme.typography.bodySmall)
         if (firebaseResult.isNotBlank()) Text(firebaseResult, style = MaterialTheme.typography.bodySmall)
         Text(if (cur.smsApiKey.isBlank()) t("لا يوجد مفتاح SMS محفوظ", "No SMS key saved") else t("مفتاح SMS محفوظ ومخفي", "Saved SMS key is hidden"), style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(value = smsApiKey, onValueChange = { smsApiKey = it }, label = { Text("SMS API key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-        Button(onClick = { rt.updateSmsApiKey(smsApiKey) }) { Text(t("حفظ مفتاح SMS", "Save SMS key")) }
+        Text(t("الإرسال يستخدم مزود Adasms الخارجي ويتطلب اتصالاً بالإنترنت؛ لا يُرسل الاختبار أي رسالة لأن المزود لا يوفر فحصاً آمناً بلا إرسال.", "Sending uses the external Adasms provider and requires internet. No test message is sent because the provider has no safe non-sending connection check."), style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+            value = smsApiKey,
+            onValueChange = { smsApiKey = it; smsSettingsResult = "" },
+            label = { Text("SMS API key") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            enabled = !smsSettingsBusy,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    smsSettingsBusy = true
+                    rt.updateSmsApiKey(smsApiKey) { result ->
+                        smsSettingsScope.launch {
+                            smsSettingsBusy = false
+                            smsSettingsResult = result
+                            if (result.startsWith("تم")) smsApiKey = ""
+                        }
+                    }
+                },
+                enabled = !smsSettingsBusy && smsApiKey.isNotBlank(),
+            ) { Text(if (smsSettingsBusy) t("جارٍ الحفظ…", "Saving…") else t("حفظ المفتاح", "Save key")) }
+            OutlinedButton(
+                onClick = {
+                    smsSettingsBusy = true
+                    rt.updateSmsApiKey("") { result ->
+                        smsSettingsScope.launch {
+                            smsSettingsBusy = false
+                            smsApiKey = ""
+                            smsSettingsResult = result
+                        }
+                    }
+                },
+                enabled = !smsSettingsBusy && cur.smsApiKey.isNotBlank(),
+            ) { Text(t("مسح المفتاح المحفوظ", "Clear saved key")) }
+        }
+        if (smsSettingsResult.isNotBlank()) Text(smsSettingsResult, style = MaterialTheme.typography.bodySmall)
     }
 
     GroupSection(group, SettingsGroup.INTEGRATIONS, t("تسجيل أوامر Google Sheets", "Google Sheets command logging")) {

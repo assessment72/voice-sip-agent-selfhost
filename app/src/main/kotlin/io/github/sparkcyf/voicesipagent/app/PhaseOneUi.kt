@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -288,7 +289,7 @@ internal fun PhaseOneContent(rt: GatewayRuntime, page: PhaseOnePage, customerId:
     when (page) {
         PhaseOnePage.HOME -> DashboardPage(rt, onOpenCustomer, onNavigate)
         PhaseOnePage.CUSTOMERS -> CustomersPage(rt, onOpenCustomer)
-        PhaseOnePage.DETAIL -> CustomerDetailPage(rt, customerId, onBack)
+        PhaseOnePage.DETAIL -> CustomerDetailPage(rt, customerId, onBack, onOpenCustomer)
         PhaseOnePage.DUPLICATES -> DuplicateCustomersPage(rt, onOpenCustomer)
         PhaseOnePage.CALLS -> CallsPage(rt, onOpenCustomer)
         PhaseOnePage.GEMINI, PhaseOnePage.SCHEDULES, PhaseOnePage.FOLLOWUPS, PhaseOnePage.MESSAGES -> PhaseTwoContent(rt, page)
@@ -543,7 +544,9 @@ internal fun PhaseOneBottomBar(page: PhaseOnePage, onPage: (PhaseOnePage) -> Uni
 @Composable
 private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
+    var filterField by remember { mutableStateOf(CustomerFilterField.ALL) }
     var data by remember { mutableStateOf(emptyList<VoicxCustomer>()) }
+    var totalCount by remember { mutableLongStateOf(0L) }
     var showAdd by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
@@ -553,14 +556,20 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     val importJson = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) rt.importCustomersJson(uri) { result -> scope.launch { message = result; refresh++ } }
     }
-    LaunchedEffect(query, refresh) {
+    LaunchedEffect(query, filterField, refresh) {
+        if (query.isNotBlank()) delay(250)
         loading = true
         loadError = ""
+        data = emptyList()
         try {
-            data = withContext(Dispatchers.IO) {
-                if (query.isBlank()) rt.localDatabaseCustomerOptions(100, 0)
-                else rt.searchLocalCustomers(query, 100)
+            val result = withContext(Dispatchers.IO) {
+                val allCount = rt.localDatabaseCustomerCount()
+                val customers = if (query.isBlank()) rt.localDatabaseCustomerOptions(100, 0)
+                    else rt.filterLocalCustomers(filterField, query, 100)
+                allCount to customers
             }
+            totalCount = result.first
+            data = result.second
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -578,8 +587,14 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
                 Button(onClick = { showAdd = true }) { Text("إضافة عميل") }
             }
         }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("بحث بالاسم أو الهاتف أو الشركة") }, singleLine = true)
-        Text("النتائج: ${data.size}", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("ابحث في ${customerFilterLabel(filterField)}") }, singleLine = true)
+        Text("تصفية حسب الحقل", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            CustomerFilterField.values().forEach { field ->
+                FilterChip(selected = filterField == field, onClick = { filterField = field }, label = { Text(customerFilterLabel(field)) })
+            }
+        }
+        Text("المطابقات: ${data.size} | إجمالي العملاء: $totalCount${if (data.size >= 100) " (أول 100 نتيجة)" else ""}", style = MaterialTheme.typography.bodySmall)
         if (loading) CircularProgressIndicator()
         if (loadError.isNotBlank()) {
             Text(loadError, color = MaterialTheme.colorScheme.error)
@@ -603,6 +618,17 @@ private fun CustomersPage(rt: GatewayRuntime, onOpenCustomer: (String) -> Unit) 
     }
 }
 
+private fun customerFilterLabel(field: CustomerFilterField): String = when (field) {
+    CustomerFilterField.ALL -> "كل الحقول"
+    CustomerFilterField.NAME -> "الاسم"
+    CustomerFilterField.PHONE -> "الهاتف"
+    CustomerFilterField.COMPANY -> "الشركة"
+    CustomerFilterField.ROLE -> "الوظيفة"
+    CustomerFilterField.ACTIVITY -> "النشاط"
+    CustomerFilterField.LOCATION -> "الموقع"
+    CustomerFilterField.GROUP -> "المجموعة"
+}
+
 @Composable
 private fun CustomerCard(c: VoicxCustomer, onClick: () -> Unit) {
     Card(
@@ -617,13 +643,17 @@ private fun CustomerCard(c: VoicxCustomer, onClick: () -> Unit) {
             VoicxAvatar(c.name.ifBlank { c.phone })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(c.name.ifBlank { "عميل دون اسم" }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val subtitle = c.company.ifBlank { c.role }
+                val subtitle = listOf(c.company, c.role).filter(String::isNotBlank).joinToString(" • ")
                 if (subtitle.isNotBlank()) {
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                val detail = listOf(c.activity, c.location).filter(String::isNotBlank).joinToString(" • ")
+                if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (c.phone.isNotBlank()) {
                     Text(c.phone, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                 }
+                if (c.groups.isNotEmpty()) Text(c.groups.joinToString("، "), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
         }
@@ -631,12 +661,15 @@ private fun CustomerCard(c: VoicxCustomer, onClick: () -> Unit) {
 }
 
 @Composable
-private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Unit) {
+private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Unit, onOpenCustomer: (String) -> Unit) {
     var customer by remember(id) { mutableStateOf<VoicxCustomer?>(null) }
     var calls by remember(id) { mutableStateOf(emptyList<CallHistoryEntry>()) }
     var messages by remember(id) { mutableStateOf(emptyList<CustomerMessageEntry>()) }
     var edit by remember { mutableStateOf(false) }
     var showOutreach by remember { mutableStateOf(false) }
+    var outreachCustomer by remember(id) { mutableStateOf<VoicxCustomer?>(null) }
+    var showCompanyProfile by remember { mutableStateOf(false) }
+    var confirmQuickCall by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var loading by remember(id) { mutableStateOf(true) }
     var loadError by remember(id) { mutableStateOf("") }
@@ -676,40 +709,78 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
         }
         else if (c == null) Text("تعذر العثور على العميل.")
         else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(c.name, style = MaterialTheme.typography.headlineSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    OutlinedButton(onClick = { confirmQuickCall = true }, enabled = c.phone.isNotBlank()) { Text("اتصال ذكي") }
                     OutlinedButton(onClick = { showOutreach = true }) { Text("متابعة تلقائية") }
                     OutlinedButton(onClick = { edit = true }) { Text("تعديل") }
                 }
             }
-            Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (c.company.isNotBlank()) OutlinedButton(onClick = { showCompanyProfile = true }) { Text("فتح ملف الشركة: ${c.company}") }
+            CustomerSection("بيانات التواصل") {
                 Info("الهاتف", c.phone); Info("الشركة", c.company); Info("الوظيفة", c.role)
+                Info("البريد الشخصي", c.personalEmail); Info("البريد المهني", c.workEmail)
+                Info("واتساب", if (c.phoneHasWhatsApp) "الرقم مرتبط بواتساب" else "غير مرتبط بواتساب")
+            }
+            CustomerSection("الاحتياجات التجارية") {
                 Info("النشاط التجاري", c.activity); Info("الموقع", c.location)
                 Info("احتياج الوقود", c.fuelNeed); Info("الاستهلاك اليومي", c.dailyConsumption)
                 Info("الاستهلاك الشهري", c.monthlyConsumption); Info("موعد التوريد المتوقع", c.expectedSupplyAt)
-                Info("مصدر بيانات الملف", c.profileSource); Info("آخر تحديث", java.text.DateFormat.getDateTimeInstance().format(java.util.Date(c.updatedAt)))
-                Info("واتساب", if (c.phoneHasWhatsApp) "الرقم مرتبط بواتساب" else "غير مرتبط بواتساب")
-                Info("البريد الشخصي", c.personalEmail); Info("البريد المهني", c.workEmail)
+                Info("المجموعات", c.groups.joinToString("، "))
+            }
+            CustomerSection("الموافقات والتدقيق") {
                 Info("موافقات التواصل", "SMS: ${if (c.smsContactConsent) "موافق" else "غير موافق"} | البريد: ${if (c.emailContactConsent) "موافق" else "غير موافق"} | WhatsApp: ${if (c.whatsappContactConsent) "موافق" else "غير موافق"}")
-                Info("المجموعات", c.groups.joinToString("، ")); Info("الملاحظات", c.notes)
-                Info("تعليمات Gemini", c.instructions)
-            } }
+                Info("مصدر بيانات الملف", c.profileSource)
+                Info("آخر تحديث", java.text.DateFormat.getDateTimeInstance().format(java.util.Date(c.updatedAt)))
+            }
+            CustomerSection("معرفة وتعليمات المساعد") {
+                Info("الملاحظات", c.notes)
+                Info("تعليمات خاصة بهذا العميل", c.instructions)
+            }
             Text("سجل المكالمات (${calls.size})", style = MaterialTheme.typography.titleMedium)
+            if (calls.isEmpty()) Text("لا توجد مكالمات مسجلة لهذا العميل.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             calls.forEach { CallCard(it) }
             Text("الرسائل (${messages.size})", style = MaterialTheme.typography.titleMedium)
+            if (messages.isEmpty()) Text("لا توجد رسائل مسجلة لهذا العميل.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             messages.forEach { m -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                 Text(if (m.direction == "inbound") "واردة" else "صادرة", style = MaterialTheme.typography.labelMedium)
                 Text(m.body); Text(m.timeLabel, style = MaterialTheme.typography.bodySmall)
             } } }
             if (notice.isNotBlank()) Text(notice)
-            if (showOutreach) OutreachStartDialog(rt, c, { showOutreach = false }) { notice = it }
+            if (showOutreach) OutreachStartDialog(rt, outreachCustomer ?: c, { showOutreach = false; outreachCustomer = null }) { notice = it }
+            if (showCompanyProfile) CompanyProfileDialog(rt, c.company,
+                onDismiss = { showCompanyProfile = false },
+                onOpenCustomer = { customerId -> showCompanyProfile = false; onOpenCustomer(customerId) },
+                onOutreach = { target -> showCompanyProfile = false; outreachCustomer = target; showOutreach = true },
+                onRequestCall = { target ->
+                    showCompanyProfile = false
+                    outreachCustomer = target
+                    confirmQuickCall = true
+                },
+            )
+            if (confirmQuickCall) AlertDialog(
+                onDismissRequest = { confirmQuickCall = false },
+                title = { Text("تأكيد الاتصال") },
+                text = { Text("سيبدأ التطبيق محاولة اتصال ذكي إلى ${outreachCustomer?.name ?: c.name} (${outreachCustomer?.phone ?: c.phone}). هل تريد المتابعة؟") },
+                confirmButton = { TextButton(onClick = {
+                    val target = outreachCustomer ?: c
+                    confirmQuickCall = false
+                    rt.startAiCall(target.phone, target.name, target.role, target.company)
+                    notice = "أُرسل طلب بدء الاتصال الذكي إلى ${target.name}. تحقق من حالة المكالمة في التطبيق."
+                    outreachCustomer = null
+                }) { Text("بدء الاتصال") } },
+                dismissButton = { TextButton(onClick = { confirmQuickCall = false; outreachCustomer = null }) { Text("إلغاء") } },
+            )
             if (edit) CustomerForm(c, { edit = false }) { updated ->
                 rt.saveCustomer(updated.copy(id = c.id, createdAt = c.createdAt)) { result ->
                     scope.launch {
-                        notice = if (result.startsWith("خطأ")) result else "تم تحديث بيانات العميل."
-                        customer = updated.copy(id = c.id); edit = false
-                        if (!result.startsWith("خطأ")) {
+                        if (result.startsWith("خطأ")) {
+                            notice = result
+                        } else {
+                            notice = "تم تحديث بيانات العميل."
+                            customer = updated.copy(id = c.id, createdAt = c.createdAt)
+                            edit = false
                             calls = withContext(Dispatchers.IO) { rt.localCallHistory(updated.phone, 20) }
                             messages = withContext(Dispatchers.IO) { rt.localCustomerMessages(c.id.orEmpty(), 20) }
                         }
@@ -724,6 +795,82 @@ private fun CustomerDetailPage(rt: GatewayRuntime, id: String?, onBack: () -> Un
 private fun Info(label: String, value: String) {
     if (value.isNotBlank()) Text("${label}: ${value}", style = MaterialTheme.typography.bodyMedium)
 }
+
+@Composable
+private fun CustomerSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun CompanyProfileDialog(
+    rt: GatewayRuntime,
+    company: String,
+    onDismiss: () -> Unit,
+    onOpenCustomer: (String) -> Unit,
+    onOutreach: (VoicxCustomer) -> Unit,
+    onRequestCall: (VoicxCustomer) -> Unit,
+) {
+    var customers by remember(company) { mutableStateOf(emptyList<VoicxCustomer>()) }
+    var loading by remember(company) { mutableStateOf(true) }
+    var error by remember(company) { mutableStateOf("") }
+    var refresh by remember(company) { mutableIntStateOf(0) }
+    LaunchedEffect(company, refresh) {
+        loading = true
+        error = ""
+        try {
+            customers = withContext(Dispatchers.IO) { rt.localCompanyCustomers(company, 100) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "تعذر تحميل أعضاء الشركة. أعد المحاولة."
+        } finally {
+            loading = false
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(company) },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("ملف الشركة مُجمّع محلياً من ملفات العملاء التي تحمل اسم الشركة نفسه.", style = MaterialTheme.typography.bodySmall)
+                Text("العملاء المحمّلون: ${customers.size}${if (customers.size >= 100) " (عرض أول 100)" else ""}", style = MaterialTheme.typography.titleSmall)
+                val activities = customers.map { it.activity.trim() }.filter(String::isNotBlank).distinct()
+                val locations = customers.map { it.location.trim() }.filter(String::isNotBlank).distinct()
+                if (activities.isNotEmpty()) Info("الأنشطة", activities.joinToString("، "))
+                if (locations.isNotEmpty()) Info("المناطق", locations.joinToString("، "))
+                if (loading) CircularProgressIndicator()
+                if (error.isNotBlank()) {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = { refresh++ }) { Text("إعادة المحاولة") }
+                }
+                customers.forEach { member ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(member.name, style = MaterialTheme.typography.titleSmall)
+                            Text(listOf(member.role, member.phone).filter(String::isNotBlank).joinToString(" • "), style = MaterialTheme.typography.bodySmall)
+                            val meta = listOf(member.activity, member.location).filter(String::isNotBlank).joinToString(" • ")
+                            if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodySmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                OutlinedButton(onClick = { member.id?.let(onOpenCustomer) }) { Text("ملف العميل") }
+                                OutlinedButton(onClick = { onRequestCall(member) }, enabled = member.phone.isNotBlank()) { Text("اتصال ذكي") }
+                                OutlinedButton(onClick = { onOutreach(member) }) { Text("متابعة") }
+                            }
+                        }
+                    }
+                }
+                if (!loading && error.isBlank() && customers.isEmpty()) Text("لا يوجد عميل مسجل تحت هذا الاسم بعد.")
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("إغلاق") } },
+    )
+}
+
+private enum class CustomerFormSection { PROFILE, NEEDS, CONTACT, AI }
 
 @Composable
 private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (VoicxCustomer) -> Unit) {
@@ -741,6 +888,7 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
     var consentEvidence by remember(initial) { mutableStateOf("") }
     var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
     var instructions by remember(initial) { mutableStateOf(initial?.instructions.orEmpty()) }
+    var groupsText by remember(initial) { mutableStateOf(initial?.groups.orEmpty().joinToString(", ")) }
     var activity by remember(initial) { mutableStateOf(initial?.activity.orEmpty()) }
     var location by remember(initial) { mutableStateOf(initial?.location.orEmpty()) }
     var fuelNeed by remember(initial) { mutableStateOf(initial?.fuelNeed.orEmpty()) }
@@ -748,28 +896,58 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
     var monthlyConsumption by remember(initial) { mutableStateOf(initial?.monthlyConsumption.orEmpty()) }
     var expectedSupplyAt by remember(initial) { mutableStateOf(initial?.expectedSupplyAt.orEmpty()) }
     var error by remember { mutableStateOf("") }
+    var section by remember { mutableStateOf(CustomerFormSection.PROFILE) }
     AlertDialog(onDismissRequest = dismiss, title = { Text(if (initial == null) "إضافة عميل" else "تعديل العميل") },
         text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            OutlinedTextField(name, { name = it }, label = { Text("اسم العميل") })
-            OutlinedTextField(phone, { phone = it }, label = { Text("رقم الهاتف") })
-            OutlinedTextField(company, { company = it }, label = { Text("الشركة") })
-            OutlinedTextField(role, { role = it }, label = { Text("الوظيفة") })
-            OutlinedTextField(activity, { activity = it }, label = { Text("النشاط التجاري") })
-            OutlinedTextField(location, { location = it }, label = { Text("الموقع / المدينة / المنطقة") })
-            OutlinedTextField(fuelNeed, { fuelNeed = it }, label = { Text("احتياج الوقود / النوع") })
-            OutlinedTextField(dailyConsumption, { dailyConsumption = it }, label = { Text("الاستهلاك اليومي") })
-            OutlinedTextField(monthlyConsumption, { monthlyConsumption = it }, label = { Text("الاستهلاك الشهري") })
-            OutlinedTextField(expectedSupplyAt, { expectedSupplyAt = it }, label = { Text("موعد التوريد المتوقع") })
-            OutlinedTextField(personalEmail, { personalEmail = it }, label = { Text("البريد الشخصي") })
-            OutlinedTextField(email, { email = it }, label = { Text("البريد المهني") })
-            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = hasWhatsApp, onCheckedChange = { hasWhatsApp = it }); Text("الرقم مرتبط بواتساب") }
-            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = smsConsent, onCheckedChange = { smsConsent = it }); Text("موافقة صريحة على رسائل SMS التسويقية") }
-            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = emailConsent, onCheckedChange = { emailConsent = it }); Text("موافقة على البريد التسويقي") }
-            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = whatsappConsent, onCheckedChange = { whatsappConsent = it }); Text("موافقة على رسائل WhatsApp التسويقية") }
-            OutlinedTextField(consentSource, { consentSource = it }, label = { Text("مصدر تغيير الموافقة (مثلاً: نموذج ورقي / طلب العميل)") })
-            OutlinedTextField(consentEvidence, { consentEvidence = it }, label = { Text("دليل الموافقة أو سبب الإلغاء") })
-            OutlinedTextField(notes, { notes = it }, label = { Text("ملاحظات") })
-            OutlinedTextField(instructions, { instructions = it }, label = { Text("تعليمات المساعد") })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                CustomerFormSection.values().forEach { item ->
+                    FilterChip(selected = section == item, onClick = { section = item }, label = {
+                        Text(when (item) {
+                            CustomerFormSection.PROFILE -> "الملف"
+                            CustomerFormSection.NEEDS -> "الاحتياجات"
+                            CustomerFormSection.CONTACT -> "التواصل والموافقات"
+                            CustomerFormSection.AI -> "معرفة AI"
+                        })
+                    })
+                }
+            }
+            when (section) {
+                CustomerFormSection.PROFILE -> {
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("اسم العميل *") }, singleLine = true)
+                    OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("رقم الهاتف *") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone))
+                    OutlinedTextField(company, { company = it }, Modifier.fillMaxWidth(), label = { Text("الشركة") }, singleLine = true)
+                    OutlinedTextField(role, { role = it }, Modifier.fillMaxWidth(), label = { Text("الوظيفة") }, singleLine = true)
+                    OutlinedTextField(activity, { activity = it }, Modifier.fillMaxWidth(), label = { Text("النشاط التجاري") })
+                    OutlinedTextField(location, { location = it }, Modifier.fillMaxWidth(), label = { Text("الموقع / المدينة / المنطقة") })
+                    OutlinedTextField(groupsText, { groupsText = it.take(400) }, Modifier.fillMaxWidth(), label = { Text("المجموعات (افصل بينها بفاصلة)") })
+                }
+                CustomerFormSection.NEEDS -> {
+                    OutlinedTextField(fuelNeed, { fuelNeed = it }, Modifier.fillMaxWidth(), label = { Text("احتياج الوقود / النوع") })
+                    OutlinedTextField(dailyConsumption, { dailyConsumption = it }, Modifier.fillMaxWidth(), label = { Text("الاستهلاك اليومي") })
+                    OutlinedTextField(monthlyConsumption, { monthlyConsumption = it }, Modifier.fillMaxWidth(), label = { Text("الاستهلاك الشهري") })
+                    OutlinedTextField(expectedSupplyAt, { expectedSupplyAt = it }, Modifier.fillMaxWidth(), label = { Text("موعد التوريد المتوقع") })
+                }
+                CustomerFormSection.CONTACT -> {
+                    OutlinedTextField(personalEmail, { personalEmail = it }, Modifier.fillMaxWidth(), label = { Text("البريد الشخصي") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email))
+                    OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), label = { Text("البريد المهني") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email))
+                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = hasWhatsApp, onCheckedChange = { hasWhatsApp = it }); Text("الرقم مرتبط بواتساب") }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = smsConsent, onCheckedChange = { smsConsent = it }); Text("موافقة صريحة على رسائل SMS التسويقية") }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = emailConsent, onCheckedChange = { emailConsent = it }); Text("موافقة على البريد التسويقي") }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = whatsappConsent, onCheckedChange = { whatsappConsent = it }); Text("موافقة على رسائل WhatsApp التسويقية") }
+                    OutlinedTextField(consentSource, { consentSource = it }, Modifier.fillMaxWidth(), label = { Text("مصدر تغيير الموافقة") })
+                    OutlinedTextField(consentEvidence, { consentEvidence = it }, Modifier.fillMaxWidth(), label = { Text("دليل الموافقة أو سبب الإلغاء") })
+                }
+                CustomerFormSection.AI -> {
+                    Text("تُحفظ هذه المعرفة محلياً مع ملف العميل وتُرسل إلى Gemini كسياق مرجعي غير موثوق، ولا تمنحها صلاحية تجاوز قواعد النظام.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(notes, { notes = it.take(CustomerKnowledgePolicy.MAX_NOTES_LENGTH) }, Modifier.fillMaxWidth(),
+                        label = { Text("ملاحظات داخلية عن العميل") }, supportingText = { Text("${notes.length}/${CustomerKnowledgePolicy.MAX_NOTES_LENGTH}") }, minLines = 3)
+                    OutlinedTextField(instructions, { instructions = it.take(CustomerKnowledgePolicy.MAX_INSTRUCTIONS_LENGTH) }, Modifier.fillMaxWidth(),
+                        label = { Text("معرفة وتفضيلات خاصة بالعميل") }, supportingText = { Text("${instructions.length}/${CustomerKnowledgePolicy.MAX_INSTRUCTIONS_LENGTH}") }, minLines = 4)
+                }
+            }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         } },
         confirmButton = { TextButton(onClick = {
@@ -788,7 +966,7 @@ private fun CustomerForm(initial: VoicxCustomer?, dismiss: () -> Unit, save: (Vo
                 whatsappContactConsent = whatsappConsent,
                 smsContactConsent = smsConsent, consentSource = consentSource.trim(),
                 consentEvidence = consentEvidence.trim(), consentActor = "local-device-user",
-                notes = notes.trim(), instructions = instructions.trim(), groups = initial?.groups.orEmpty(),
+                notes = notes.trim(), instructions = instructions.trim(), groups = groupsText.split(',', '،').map { it.trim() }.filter(String::isNotBlank).distinctBy { it.lowercase(java.util.Locale.ROOT) },
                 createdAt = initial?.createdAt ?: System.currentTimeMillis(), contactFieldsProvided = true,
                 activity = activity.trim(), location = location.trim(), fuelNeed = fuelNeed.trim(),
                 dailyConsumption = dailyConsumption.trim(), monthlyConsumption = monthlyConsumption.trim(),

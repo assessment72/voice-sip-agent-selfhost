@@ -132,7 +132,7 @@ records; it does not contain bearer tokens.
 
 ## CRM and marketing API (admin authenticated)
 
-All routes below use `Authorization: Bearer $VOICX_ADMIN_TOKEN`. Data is stored in the bridge's existing persistent JSON store under `crm`.
+All CRM routes except provider webhooks use `Authorization: Bearer $VOICX_ADMIN_TOKEN`. Inbound provider webhooks use `x-webhook-token: $VOICX_MESSAGING_WEBHOOK_TOKEN` instead; configure a secret with at least 32 characters. Data is stored in the bridge's existing persistent JSON store under `crm`.
 
 | Route | Purpose |
 |---|---|
@@ -160,9 +160,13 @@ All routes below use `Authorization: Bearer $VOICX_ADMIN_TOKEN`. Data is stored 
 
 `GET /api/v1/crm/analytics/performance` accepts optional ISO-8601 `periodStart` and `periodEnd` query parameters; both default to the last seven days, and periods longer than 366 days are rejected. It returns aggregate counts for call direction and observed states, calls ending with or without an observed active state, connected-call duration where both timestamps exist, tasks, and outbox statuses. The endpoint returns no contact rows or phone numbers. It does not infer why a call ended or whether a message was truly delivered. The analytics agent receives this aggregate when Gemini generates a report proposal.
 
+Contact lists and contact search accept `limit` and `offset`. The default limit is 100; the maximum is 200 for ordinary resource lists and 100 for message history and contact search. Responses include `pagination.total`, `pagination.limit`, and `pagination.offset`. Invalid values are rejected with HTTP 400. Contact creation and updates validate phone numbers, email addresses, consent values, tags, and opt-out flags. When an outbound request specifies both `contactId` and a destination number, the number must match that contact's stored phone after normalization. Reusing an idempotency key with a different recipient, contact, message, or explicitly supplied schedule is rejected with HTTP 409.
+
+Contact list and search items omit `notes`, `previousCallSummary`, and `previousMessages`. Use `GET /api/v1/crm/contacts/:id` for a single authorized contact record and the paginated `/messages` route for its history.
+
 Contact fields include name, phone, personal/professional email, job title, company, previous messages, previous-call summary, tags, notes, and next-send time. Contact opt-out flags (`optedOut` / `doNotContact`) block new outbound SMS/WhatsApp queue requests. The dashboard exposes upcoming queued sends, today's open tasks, recent calls and message activity. Reports aggregate queued, delivered, failed and reply counts for a requested period and include gateway-call metadata when available.
 
-**Delivery and publishing safety:** SMS, WhatsApp, and call endpoints currently create persistent queued jobs only. They do not contact a carrier, WhatsApp Business provider, or SIP endpoint until a provider adapter and credentials are configured. Inbound webhooks require `VOICX_MESSAGING_WEBHOOK_TOKEN` (at least 32 characters). The webhook stores inbound messages; automatic replies require a configured provider adapter and an explicitly enabled automation policy. Haraj and website routes create drafts only; no automated login or publishing is performed. This avoids claiming a message was sent or an advert was published when it was not.
+**Delivery and publishing safety:** SMS, WhatsApp, and call endpoints currently create persistent queued jobs only. They do not contact a carrier, WhatsApp Business provider, or SIP endpoint until a provider adapter and credentials are configured. Webhooks are authenticated independently using `x-webhook-token`; they require a configured `VOICX_MESSAGING_WEBHOOK_TOKEN` of at least 32 characters and accept inbound `from`, `message`, and optional provider `messageId` fields. Repeated provider message IDs for the same channel are acknowledged without duplicating message history. The webhook stores inbound messages; automatic replies require a configured provider adapter and an explicitly enabled automation policy. Haraj and website routes create drafts only; no automated login or publishing is performed. This avoids claiming a message was sent or an advert was published when it was not.
 
 ## Agent Orchestrator API (first implementation slice)
 

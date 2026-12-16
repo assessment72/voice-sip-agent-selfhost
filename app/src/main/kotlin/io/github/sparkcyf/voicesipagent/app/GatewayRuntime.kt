@@ -160,10 +160,7 @@ class GatewayRuntime private constructor(context: Context) {
             val customer = clean?.let { runCatching { customers.findByPhone(it) }.getOrNull() }
             if (clean == null || customer == null) null else GeminiAiEndpoint.CallContext(
                 name = customer.name, role = customer.role, company = customer.company,
-                instructions = buildString {
-                    customer.instructions.takeIf(String::isNotBlank)?.let { appendLine("تعليمات العميل: $it") }
-                    customer.notes.takeIf(String::isNotBlank)?.let { appendLine("ملاحظات العميل: $it") }
-                }.take(7000),
+                instructions = CustomerKnowledgePolicy.promptContext(customer),
                 memories = (runCatching { customers.memoriesFor(clean) }.getOrDefault("") + "\n" +
                     runCatching { customers.salesContextForCall(clean) }.getOrDefault("")).take(10000),
                 direction = ConversationDirection.INCOMING, knownCustomer = true,
@@ -1371,8 +1368,7 @@ class GatewayRuntime private constructor(context: Context) {
                 instructions = buildString {
                     appendLine("نموذج تعليمات الاتصال الأول من قاعدة البيانات:")
                     appendLine(firstTemplate)
-                    customer?.instructions?.takeIf(String::isNotBlank)?.let { appendLine("تعليمات العميل: $it") }
-                    customer?.notes?.takeIf(String::isNotBlank)?.let { appendLine("ملاحظات العميل: $it") }
+                    customer?.let { appendLine(CustomerKnowledgePolicy.promptContext(it)) }
                 }.take(7000),
                 memories = (runCatching { customers.memoriesFor(clean) }.getOrDefault("") + "\n" + priorContext).take(10000),
                 knownCustomer = customer != null,
@@ -1421,14 +1417,7 @@ class GatewayRuntime private constructor(context: Context) {
                         }
                         appendLine("نموذج تعليمات مرحلة الاتصال من قاعدة البيانات:")
                         appendLine(customers.callInstructionTemplate(stage))
-                        customer?.instructions?.takeIf(String::isNotBlank)?.let {
-                            appendLine("تعليمات العميل الدائمة:")
-                            appendLine(it.trim())
-                        }
-                        customer?.notes?.takeIf(String::isNotBlank)?.let {
-                            appendLine("ملاحظات العميل:")
-                            appendLine(it.trim())
-                        }
+                        customer?.let { appendLine(CustomerKnowledgePolicy.promptContext(it)) }
                         schedule.note.takeIf(String::isNotBlank)?.let {
                             appendLine("سبب الاتصال وتعليماته الخاصة:")
                             appendLine(it.trim())
@@ -1589,6 +1578,13 @@ class GatewayRuntime private constructor(context: Context) {
     fun localCustomer(id: String): VoicxCustomer? = runCatching { customers.findById(id) }.getOrNull()
     fun searchLocalCustomers(query: String, limit: Int = 50): List<VoicxCustomer> =
         runCatching { customers.search(query, limit.coerceIn(1, 200)) }.getOrDefault(emptyList())
+    fun filterLocalCustomers(field: CustomerFilterField, value: String, limit: Int = 100): List<VoicxCustomer> =
+        runCatching { customers.filterCustomers(field, value, limit.coerceIn(1, 100)) }.getOrDefault(emptyList())
+    fun localCompanyCustomers(company: String, limit: Int = 100): List<VoicxCustomer> =
+        runCatching {
+            val key = company.trim()
+            CompanyDirectoryPolicy.members(customers.allCustomers(), key, limit)
+        }.getOrDefault(emptyList())
     fun localCallHistory(phone: String? = null, limit: Int = 50): List<CallHistoryEntry> =
         runCatching { customers.listCallHistory(phone, limit) }.getOrDefault(emptyList())
     private fun trustedRecordingPath(path: String, expectedName: String): String {
@@ -2073,7 +2069,18 @@ class GatewayRuntime private constructor(context: Context) {
             }, { "فشل SMS: ${it.message ?: it.javaClass.simpleName}" })
         }, { "فشل SMS: ${it.message}" }))
     }
-    fun updateSmsApiKey(key: String) = worker.execute { settingsStore.save(settings.copy(smsApiKey = key.trim()).also { _settings.value = it }) }
+    fun updateSmsApiKey(key: String, callback: (String) -> Unit = {}) = worker.execute {
+        val cleanKey = key.trim()
+        runCatching {
+            val updated = settings.copy(smsApiKey = cleanKey)
+            settingsStore.save(updated)
+            _settings.value = updated
+        }.onSuccess {
+            callback(if (cleanKey.isBlank()) "تم مسح مفتاح SMS المحفوظ." else "تم حفظ مفتاح SMS مشفراً على الجهاز.")
+        }.onFailure {
+            callback("تعذر حفظ إعداد SMS: ${it.javaClass.simpleName}")
+        }
+    }
 
     /** Starts an authenticated Telegram-originated SIM call and bridges it to the registered SIP phone. */
     fun startTelegramSimCall(rawNumber: String, notify: (String) -> Unit) = worker.execute {

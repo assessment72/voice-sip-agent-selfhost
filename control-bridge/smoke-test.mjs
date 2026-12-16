@@ -12,11 +12,13 @@ assert.deepEqual([...parseTelegramAdminIds("12345, 67890,not-a-number,")], ["123
 assert.equal(parseTelegramAdminIds("").size, 0, "empty Telegram allowlist must stay disabled");
 const admin = secret();
 const deviceToken = secret();
+const webhookToken = secret();
 const dir = await mkdtemp(path.join(tmpdir(), "voicx-bridge-"));
 const port = 19000 + Math.floor(Math.random() * 10000);
 const child = spawn(process.execPath, [new URL("./server.mjs", import.meta.url).pathname], {
   env: { ...process.env, HOST: "127.0.0.1", PORT: String(port),
     VOICX_ADMIN_TOKEN: admin,
+    VOICX_MESSAGING_WEBHOOK_TOKEN: webhookToken,
     GEMINI_AGENT_ENABLED: "false",
     VOICX_DEVICES: JSON.stringify([{ id: "test-01", name: "Test handset", token: deviceToken }]),
     VOICX_STORE: path.join(dir, "store.json") },
@@ -140,6 +142,13 @@ try {
   assert.equal(r.status, 501, "real call route must remain disabled");
 
   r = await request("/api/v1/crm/contacts", admin, {
+    method: "POST", body: JSON.stringify({ name: "Bad Customer", phone: "not-a-phone" })
+  });
+  assert.equal(r.status, 400, "CRM contact creation must reject malformed phone numbers");
+  r = await request("/api/v1/crm/contacts", admin, { method: "POST", body: "null" });
+  assert.equal(r.status, 400, "CRM mutation routes must reject non-object JSON bodies");
+
+  r = await request("/api/v1/crm/contacts", admin, {
     method: "POST", body: JSON.stringify({ name: "Test Customer", phone: "+967700000001",
       email: "customer@example.test", jobTitle: "Engineer", company: "Example Co",
       professionalEmail: "work@example.test", previousMessages: [], previousCallSummary: "Initial call",
@@ -148,6 +157,48 @@ try {
   assert.equal(r.status, 201, "CRM contact creation");
   const { contact } = await r.json();
   assert.equal(contact.phone, "+967700000001");
+  r = await request("/api/v1/crm/contacts?limit=1&offset=0", admin);
+  assert.equal(r.status, 200);
+  const contactPage = await r.json();
+  assert.equal(contactPage.contacts.length, 1);
+  assert.equal(contactPage.pagination.total, 1);
+  assert.equal(contactPage.pagination.offset, 0);
+  assert.equal("previousMessages" in contactPage.contacts[0], false, "contact lists should omit message history");
+  assert.equal("notes" in contactPage.contacts[0], false, "contact lists should omit private notes");
+  r = await request("/api/v1/crm/contacts?limit=invalid", admin);
+  assert.equal(r.status, 400, "invalid pagination parameters must be rejected");
+  r = await request("/api/v1/crm/contacts", admin, {
+    method: "POST", body: JSON.stringify({ name: "Shared Number Contact", phone: "0700000001", consent: { sms: true } })
+  });
+  assert.equal(r.status, 201, "shared phone numbers may exist as separate customer records");
+  const duplicatePhoneContact = (await r.json()).contact;
+  r = await request("/api/v1/crm/sms", admin, {
+    method: "POST", body: JSON.stringify({ phone: contact.phone, message: "Ambiguous recipient" })
+  });
+  assert.equal(r.status, 409, "direct-to-phone messages must reject ambiguous contact consent records");
+  r = await request(`/api/v1/crm/contacts/${duplicatePhoneContact.id}`, admin, { method: "DELETE" });
+  assert.equal(r.status, 200, "test duplicate contact can be removed");
+
+  const inboundPayload = { from: "0700000001", message: "Inbound test", messageId: "provider-message-1" };
+  r = await fetch(`${base}/api/v1/crm/webhooks/sms`, { method: "POST", headers: {
+    "content-type": "application/json", "x-webhook-token": "wrong"
+  }, body: JSON.stringify(inboundPayload) });
+  assert.equal(r.status, 401, "provider webhooks must reject an invalid dedicated token");
+  r = await fetch(`${base}/api/v1/crm/webhooks/sms`, { method: "POST", headers: {
+    "content-type": "application/json", "x-webhook-token": webhookToken
+  }, body: JSON.stringify(inboundPayload) });
+  assert.equal(r.status, 202, "provider webhook should authenticate without an admin bearer token");
+  r = await fetch(`${base}/api/v1/crm/webhooks/sms`, { method: "POST", headers: {
+    "content-type": "application/json", "x-webhook-token": webhookToken
+  }, body: JSON.stringify(inboundPayload) });
+  assert.equal(r.status, 200, "replayed provider message IDs should be deduplicated");
+  assert.equal((await r.json()).deduplicated, true);
+  r = await fetch(`${base}/api/v1/crm/webhooks/sms`, { method: "POST", headers: {
+    "content-type": "application/json", "x-webhook-token": webhookToken
+  }, body: JSON.stringify({ ...inboundPayload, message: "Different body" }) });
+  assert.equal(r.status, 409, "a provider message ID cannot be replayed with different content");
+  r = await request(`/api/v1/crm/contacts/${contact.id}/messages`, admin);
+  assert.equal((await r.json()).messages.length, 1, "webhook retry must not duplicate contact history");
 
   r = await request("/api/v1/orchestrator/agents", admin);
   assert.equal(r.status, 200, "agent registry must be available to authenticated admins");
@@ -185,6 +236,10 @@ try {
     method: "PATCH", body: JSON.stringify({ consent: { sms: true, call: true } })
   });
   assert.equal(r.status, 200, "structured channel consent can be recorded");
+  r = await request("/api/v1/crm/sms", admin, {
+    method: "POST", body: JSON.stringify({ contactId: contact.id, to: "+967700000099", message: "Wrong recipient" })
+  });
+  assert.equal(r.status, 409, "contact consent must not authorize sending to a different phone number");
   r = await request("/api/v1/orchestrator/runs", admin, {
     method: "POST", body: JSON.stringify({ agent: "sales", goal: "Send approved follow-up", proposal: {
       type: "message.queue", channel: "sms", contactId: contact.id, body: "Sales follow-up"
@@ -216,7 +271,9 @@ try {
     method: "POST", body: JSON.stringify({ query: "Test Customer" })
   });
   assert.equal(r.status, 200);
-  assert.equal((await r.json()).contacts.length, 1);
+  const contactSearch = await r.json();
+  assert.equal(contactSearch.contacts.length, 1);
+  assert.equal("previousMessages" in contactSearch.contacts[0], false);
 
   const smsRequest = { contactId: contact.id, message: "Hello", idempotencyKey: "crm-sms-smoke-1" };
   r = await request("/api/v1/crm/sms", admin, {
@@ -234,6 +291,31 @@ try {
   const duplicateSms = await r.json();
   assert.equal(duplicateSms.deduplicated, true);
   assert.equal(duplicateSms.job.id, sms.job.id);
+  r = await request("/api/v1/crm/sms", admin, {
+    method: "POST", body: JSON.stringify({ ...smsRequest, message: "Changed content" }),
+    headers: { "idempotency-key": "crm-sms-smoke-1" }
+  });
+  assert.equal(r.status, 409, "an idempotency key cannot silently accept different message content");
+
+  r = await request("/api/v1/crm/contacts/" + contact.id, admin, {
+    method: "PATCH", body: JSON.stringify({ consent: { sms: false, call: true } })
+  });
+  assert.equal(r.status, 200, "channel consent can be revoked");
+  r = await request("/api/v1/crm/outbox", admin);
+  const outboxAfterConsentRevocation = await r.json();
+  assert.equal(outboxAfterConsentRevocation.jobs.find(job => job.id === sms.job.id).status, "cancelled",
+    "queued messages must be cancelled when channel consent is revoked");
+
+  r = await request("/api/v1/crm/contacts/" + contact.id, admin, {
+    method: "PATCH", body: JSON.stringify({ consent: { sms: true, call: true } })
+  });
+  assert.equal(r.status, 200, "consent can be explicitly restored");
+  const optOutRequest = { contactId: contact.id, message: "Second message", idempotencyKey: "crm-sms-smoke-2" };
+  r = await request("/api/v1/crm/sms", admin, {
+    method: "POST", body: JSON.stringify(optOutRequest), headers: { "idempotency-key": "crm-sms-smoke-2" }
+  });
+  assert.equal(r.status, 202);
+  const optOutSms = await r.json();
 
   r = await request("/api/v1/crm/contacts/" + contact.id, admin, {
     method: "PATCH", body: JSON.stringify({ optedOut: true })
@@ -243,7 +325,7 @@ try {
   r = await request("/api/v1/crm/outbox", admin);
   assert.equal(r.status, 200, "outbox query after opt-out");
   const outboxAfterOptOut = await r.json();
-  assert.equal(outboxAfterOptOut.jobs.find(job => job.id === sms.job.id).status, "cancelled",
+  assert.equal(outboxAfterOptOut.jobs.find(job => job.id === optOutSms.job.id).status, "cancelled",
     "queued messages for an opted-out contact must be cancelled");
 
   r = await request("/api/v1/crm/sms", admin, {
@@ -264,7 +346,7 @@ try {
   assert.equal(r.status, 200);
   const marketing = await r.json();
   assert.equal(marketing.contacts, 1);
-  assert.equal(marketing.sms, 2);
+  assert.equal(marketing.sms, 4, "SMS totals include the inbound message and outbound queue records");
 
   r = await request("/api/v1/crm/contacts/" + contact.id + "/messages", admin);
   assert.equal(r.status, 200, "contact message history route");
