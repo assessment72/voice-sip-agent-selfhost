@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test analytics.test.mjs gemini-agent.test.mjs gemini-live-relay.test.mjs orchestrator-routes.test.mjs && node smoke-test.mjs"
+    "test": "node --test analytics.test.mjs call-sessions.test.mjs dograh-adapter.test.mjs gemini-agent.test.mjs gemini-live-relay.test.mjs orchestrator-routes.test.mjs telephony-routes.test.mjs && node smoke-test.mjs"
   },
   "dependencies": {
     "opusscript": "0.1.1",

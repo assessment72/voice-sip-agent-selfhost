@@ -36,6 +36,33 @@ Send `Authorization: Bearer $VOICX_ADMIN_TOKEN`.
 - `GET /api/v1/commands/{commandId}` — inspect command state
 - `GET /api/v1/audit` — recent audit events
 - `GET /api/v1/orchestrator/device-events` — inspect metadata-only gateway call-state events
+- `GET /api/v1/telephony/providers` — report configured adapters and explicit capability limits
+- `GET/PUT /api/v1/telephony/routes/{agents|campaigns}/{id}` — save independent AI-engine and telephony-provider policy
+- `GET/POST /api/v1/telephony/sessions` — inspect sessions or create a Voicx call record without starting a call
+- `GET /api/v1/telephony/sessions/{voicxCallId}` — inspect a session and its external provider references
+- `POST /api/v1/telephony/sessions/{voicxCallId}/events` — append a normalized, deduplicated provider event (admin-authenticated)
+- `POST /api/v1/telephony/sessions/{voicxCallId}/dograh/start` — Dograh outbound adapter; disabled unless explicitly enabled in the server environment and confirmed in the request
+
+The session record assigns a stable `voicxCallId` and snapshots `aiEngine` independently from `telephonyProvider`. Supported selections in this slice are `voicx_gemini` / `dograh` and `android_sim` / `cloudonix` / `sip_trunk`. Existing Gemini and Android gateway behavior is not replaced. Direct Cloudonix SIP and direct SIP trunk adapters remain unimplemented and are reported as unavailable.
+
+For outbound sessions, the API checks that a CRM contact exists, has call consent, and is not opted out. A call request creates a session record only; it does not place a call. The Dograh adapter uses the documented `POST /api/v1/public/agent/workflow/{workflow_uuid}` route with `X-API-Key`, then associates the returned `workflow_run_id` with the Voicx session. `GET /api/v1/workflow/{workflow_id}/runs/{run_id}` is available through the adapter for retrieval when the numeric workflow ID is known. The Dograh workflow UUID and telephony configuration ID can be set on an Agent or Campaign route, or supplied through the environment variables in `.env.example`.
+
+Live Dograh calls require both `DOGRAH_LIVE_CALLS_ENABLED=true` in the service environment and `{"confirmLiveCall":true}` in the start request. Leave the flag disabled outside a specifically approved live test. The documented trigger API does not provide an idempotency-key contract; if its response is ambiguous after a timeout, the adapter marks the dispatch ambiguous and refuses automatic retry to avoid placing a duplicate call. This Control Bridge does not receive Dograh provider callbacks directly; event records currently enter through the authenticated admin session-event API. No unsupported Dograh callback signature or Cloudonix REST route is assumed here.
+
+Example route and session setup:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $VOICX_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"aiEngine":"dograh","telephonyProvider":"cloudonix","dograhWorkflowUuid":"YOUR_PUBLISHED_WORKFLOW_UUID","telephonyConfigurationId":7365}' \
+  http://127.0.0.1:8787/api/v1/telephony/routes/campaigns/campaign-01
+
+curl -X POST -H "Authorization: Bearer $VOICX_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: campaign-01-contact-123' \
+  -d '{"direction":"outbound","contactId":"CRM_CONTACT_ID","campaignId":"campaign-01"}' \
+  http://127.0.0.1:8787/api/v1/telephony/sessions
+```
+
+The environment `.env.example` contains variable names only. Store `DOGRAH_API_KEY` in a private secret manager or process environment. Never place real credentials in the source tree, API responses, audit events, or Android app configuration.
 
 Example:
 

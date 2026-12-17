@@ -236,6 +236,77 @@ try {
     method: "PATCH", body: JSON.stringify({ consent: { sms: true, call: true } })
   });
   assert.equal(r.status, 200, "structured channel consent can be recorded");
+  r = await request("/api/v1/telephony/routes/campaigns/campaign-1", admin, {
+    method: "PUT", body: JSON.stringify({ aiEngine: "dograh", telephonyProvider: "cloudonix",
+      dograhWorkflowUuid: "550e8400-e29b-41d4-a716-446655440000", telephonyConfigurationId: 7365 })
+  });
+  assert.equal(r.status, 200, "campaign telephony policy can be stored independently");
+  r = await request("/api/v1/telephony/routes/agents/agent-1", admin, {
+    method: "PUT", body: JSON.stringify({ aiEngine: "voicx_gemini" })
+  });
+  assert.equal(r.status, 200, "agent policy can override the campaign AI engine only");
+  r = await request("/api/v1/telephony/providers", admin);
+  assert.equal(r.status, 200);
+  const providerState = await r.json();
+  assert.equal(providerState.callsStartedByThisApi, false, "provider capability inspection must not start a call");
+  assert.equal(JSON.stringify(providerState).includes("test-only-key"), false, "provider status must not expose credentials");
+
+  const sessionRequest = { direction: "outbound", contactId: contact.id, campaignId: "campaign-1", agentId: "agent-1" };
+  r = await request("/api/v1/telephony/sessions", admin, {
+    method: "POST", body: JSON.stringify(sessionRequest), headers: { "idempotency-key": "telephony-session-1" }
+  });
+  assert.equal(r.status, 202);
+  const createdSessionResponse = await r.json();
+  const callSession = createdSessionResponse.session;
+  assert.equal(callSession.aiEngine, "voicx_gemini", "agent-level engine overrides the campaign engine");
+  assert.equal(callSession.telephonyProvider, "cloudonix", "telephony remains independent of the AI engine");
+  assert.equal(createdSessionResponse.delivery, "session_recorded_no_call_started");
+  r = await request("/api/v1/telephony/sessions", admin, {
+    method: "POST", body: JSON.stringify(sessionRequest), headers: { "idempotency-key": "telephony-session-1" }
+  });
+  assert.equal(r.status, 200, "repeated session request must be deduplicated");
+  assert.equal((await r.json()).session.voicxCallId, callSession.voicxCallId);
+  r = await request("/api/v1/telephony/sessions", admin, {
+    method: "POST", body: JSON.stringify({ ...sessionRequest, aiEngine: "dograh" }),
+    headers: { "idempotency-key": "telephony-session-1" }
+  });
+  assert.equal(r.status, 409, "idempotency key cannot silently change the engine selection");
+
+  const eventBase = { provider: "cloudonix", externalCallId: "cloudonix-call-1" };
+  r = await request(`/api/v1/telephony/sessions/${callSession.voicxCallId}/events`, admin, {
+    method: "POST", body: JSON.stringify({ ...eventBase, eventId: "event-ring", status: "ringing", occurredAt: "2026-12-17T10:00:00Z" })
+  });
+  assert.equal(r.status, 202);
+  r = await request(`/api/v1/telephony/sessions/${callSession.voicxCallId}/events`, admin, {
+    method: "POST", body: JSON.stringify({ ...eventBase, eventId: "event-active", status: "in-progress", occurredAt: "2026-12-17T10:00:05Z" })
+  });
+  assert.equal(r.status, 202);
+  r = await request(`/api/v1/telephony/sessions/${callSession.voicxCallId}/events`, admin, {
+    method: "POST", body: JSON.stringify({ ...eventBase, eventId: "event-ended", status: "completed", occurredAt: "2026-12-17T10:00:30Z" })
+  });
+  assert.equal(r.status, 202);
+  const finishedSession = (await r.json()).session;
+  assert.equal(finishedSession.status, "completed");
+  assert.equal(finishedSession.durationSeconds, 25);
+  r = await request(`/api/v1/telephony/sessions/${callSession.voicxCallId}/events`, admin, {
+    method: "POST", body: JSON.stringify({ ...eventBase, eventId: "event-ended", status: "completed", occurredAt: "2026-12-17T10:00:30Z" })
+  });
+  assert.equal(r.status, 200, "provider event retry must be idempotent");
+  assert.equal((await r.json()).deduplicated, true);
+
+  r = await request("/api/v1/telephony/sessions", admin, {
+    method: "POST", body: JSON.stringify({ direction: "outbound", contactId: contact.id,
+      campaignId: "campaign-1", aiEngine: "dograh", telephonyProvider: "cloudonix" })
+  });
+  assert.equal(r.status, 202);
+  const dograhSession = (await r.json()).session;
+  assert.equal(dograhSession.dograhWorkflowUuid, "550e8400-e29b-41d4-a716-446655440000");
+  r = await request(`/api/v1/telephony/sessions/${dograhSession.voicxCallId}/dograh/start`, admin, {
+    method: "POST", body: JSON.stringify({ confirmLiveCall: true })
+  });
+  assert.equal(r.status, 503, "live Dograh calls stay disabled in smoke tests even with explicit request confirmation");
+  assert.equal((await r.json()).error, "live_dograh_calls_disabled");
+
   r = await request("/api/v1/crm/sms", admin, {
     method: "POST", body: JSON.stringify({ contactId: contact.id, to: "+967700000099", message: "Wrong recipient" })
   });

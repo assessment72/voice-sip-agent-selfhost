@@ -4,6 +4,8 @@ import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { handleCrmRoute } from "./crm-routes.mjs";
 import { handleOrchestratorRoute } from "./orchestrator-routes.mjs";
+import { handleTelephonyRoute } from "./telephony-routes.mjs";
+import { DograhAdapter } from "./dograh-adapter.mjs";
 import { generateAgentProposal } from "./gemini-agent.mjs";
 import { parseTelegramAdminIds } from "./policies.mjs";
 import { attachGeminiLiveRelay } from "./gemini-live-relay.mjs";
@@ -12,6 +14,8 @@ const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
 const STORE = path.resolve(process.env.VOICX_STORE || "./data/voicx-store.json");
 const ADMIN_TOKEN = process.env.VOICX_ADMIN_TOKEN || "";
+const DOGRAH_ADAPTER = new DograhAdapter();
+const DOGRAH_LIVE_CALLS_ENABLED = process.env.DOGRAH_LIVE_CALLS_ENABLED === "true";
 const DEVICE_CONFIG = JSON.parse(process.env.VOICX_DEVICES || "[]");
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const TELEGRAM_ADMIN_IDS = parseTelegramAdminIds(process.env.TELEGRAM_ADMIN_IDS);
@@ -431,6 +435,11 @@ const server = http.createServer(async (req, res) => {
       if (!authAdmin(req)) return json(res, 401, { error: "unauthorized" });
       return json(res, 501, { error: "outbound_calling_not_implemented", message: "No SIP call is started by this API yet." });
     }
+
+    if (await handleTelephonyRoute(req, res, url, {
+      state, save, audit, authAdmin, body, configuredDeviceCount: configured.size,
+      dograhAdapter: DOGRAH_ADAPTER, dograhLiveCallsEnabled: DOGRAH_LIVE_CALLS_ENABLED
+    })) return;
 
     if (await handleOrchestratorRoute(req, res, url, {
       state, save, audit, authAdmin, body, generateProposal: generateAgentProposal
