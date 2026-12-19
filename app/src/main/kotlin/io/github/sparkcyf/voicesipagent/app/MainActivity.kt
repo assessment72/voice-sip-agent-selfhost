@@ -278,7 +278,7 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                 if (h.effectiveCallAccess == CallAccess.DIALER) t("Звонилка по умолчанию", "Default dialer") else t("Рядом со звонилкой", "Alongside your dialer"))
             Check(t("Доступ к звуку вызова", "Call audio access"), h.audioReady)
             Check(t("Исключён из экономии батареи", "Doze allowlisted"), p?.get(HealthKeys.DOZE_ALLOWLISTED) == true)
-            Check(t("Регистрация SIP", "SIP registration"), h.sip.ready, h.sip.detail)
+            Check(t("Состояние SIP", "SIP status"), h.sip.ready, h.sip.detail)
             Text(h.readinessDetail, style = MaterialTheme.typography.bodySmall)
             if (h.effectiveCallAccess == CallAccess.DIALER && !h.holdsDialer) {
                 Text(t("Режим звонилки по умолчанию мостит звонки. Для ручного набора верни обычную звонилку.",
@@ -303,7 +303,9 @@ private fun Screen(rt: GatewayRuntime, modifier: Modifier, requestDialer: () -> 
                     Button(onClick = { rt.shizuku.requestPermission() }) { Text(t("Выдать Shizuku", "Grant Shizuku")) }
                 }
                 OutlinedButton(onClick = { rt.runSetup() }) { Text(t("Перенастроить", "Re-run setup")) }
-                OutlinedButton(onClick = { rt.restartSip() }) { Text(t("Перерегистрация", "Re-register")) }
+                OutlinedButton(onClick = { rt.restartSip() }) {
+                    Text(if (cur.directOutboundSipEnabled) t("Перезапустить SIP", "Restart SIP") else t("Перерегистрация", "Re-register"))
+                }
             }
         }
         Section(t("Звонок", "Call")) {
@@ -631,6 +633,8 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
     // Re-seed the form whenever settings change elsewhere (e.g. adb provisioning).
     val cur by rt.settingsFlow.collectAsState()
     var serverMode by remember(cur) { mutableStateOf(cur.serverMode) }
+    var directOutboundSipEnabled by remember(cur) { mutableStateOf(cur.directOutboundSipEnabled) }
+    var directOutboundSipUri by remember(cur) { mutableStateOf(cur.directOutboundSipUri) }
     var localPort by remember(cur) { mutableStateOf(cur.localSipPort.toString()) }
     var server by remember(cur) { mutableStateOf(cur.server) }
     var port by remember(cur) { mutableStateOf(cur.port.toString()) }
@@ -741,6 +745,8 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
                 put("format", "voicx-sip-settings")
                 put("version", 1)
                 put("serverMode", cur.serverMode)
+                put("directOutboundSipEnabled", cur.directOutboundSipEnabled)
+                put("directOutboundSipUri", cur.directOutboundSipUri)
                 put("localSipPort", cur.localSipPort)
                 put("registrarLeaseSec", cur.registrarLeaseSec)
                 put("registrarPassword", cur.registrarPassword)
@@ -770,6 +776,8 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
             require(json.optString("format") == "voicx-sip-settings") { "ملف SIP غير صالح" }
             val imported = cur.copy(
                 serverMode = json.optBoolean("serverMode", cur.serverMode),
+                directOutboundSipEnabled = json.optBoolean("directOutboundSipEnabled", cur.directOutboundSipEnabled),
+                directOutboundSipUri = json.optString("directOutboundSipUri", cur.directOutboundSipUri),
                 localSipPort = json.optInt("localSipPort", cur.localSipPort),
                 registrarLeaseSec = json.optInt("registrarLeaseSec", cur.registrarLeaseSec),
                 registrarPassword = json.optString("registrarPassword", cur.registrarPassword),
@@ -1134,8 +1142,23 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
 
     GroupSection(group, SettingsGroup.SIP, t("Настройки", "Settings")) {
         // Core mode: this phone is its own SIP server, or it registers to an external PBX.
+        Toggle(
+            t("Прямой исходящий SIP trunk (INVITE без REGISTER)", "Direct outbound SIP trunk (INVITE without REGISTER)"),
+            directOutboundSipEnabled,
+            { directOutboundSipEnabled = it },
+        ) {
+            t("Voicx отправляет отдельный SIP INVITE на полный URI trunk. Это не SIP registrar и не требует REGISTER. Встроенный стек поддерживает только UDP/RTP и G.711; этот путь не реализует TLS/SRTP/обход NAT.",
+                "Voicx sends a per-call SIP INVITE to the full trunk URI. This is not a SIP registrar and does not use REGISTER. The built-in stack supports UDP/RTP and G.711 only; this path does not implement TLS/SRTP/NAT traversal.")
+        }
+        if (directOutboundSipEnabled) {
+            Field(t("Полный SIP URI trunk", "Full SIP trunk URI"), directOutboundSipUri) { directOutboundSipUri = it }
+            Text(t("Введите полный URI назначения, выданный Cloudonix (только пример формы: sip:<user>@<host>:5060). Не считайте Configuration ID именем пользователя или DNID. Host не используется как registrar.",
+                "Enter the complete destination URI provided by Cloudonix (shape only: sip:<user>@<host>:5060). Do not assume Configuration ID is the SIP user or DNID. The host is not used as a registrar."), style = MaterialTheme.typography.bodySmall)
+        }
         Toggle(t("Режим «устройство в себе» (встроенный SIP-сервер)", "Device-in-itself mode (built-in SIP server)"), serverMode, { serverMode = it }, info = "server_mode") {
-            if (serverMode) t("Этот телефон сам — SIP-сервер; софтфон (baresip) регистрируется прямо на него. Внешний сервер не нужен, поля PBX ниже необязательны.",
+            if (directOutboundSipEnabled) t("Режим Direct trunk имеет приоритет над сохранённым выбором registrar; REGISTER в Cloudonix не отправляется.",
+                "Direct trunk mode takes precedence over the saved registrar choice; it will not send REGISTER to Cloudonix.")
+            else if (serverMode) t("Этот телефон сам — SIP-сервер; софтфон (baresip) регистрируется прямо на него. Внешний сервер не нужен, поля PBX ниже необязательны.",
                 "This phone hosts the SIP registrar; your softphone (e.g. baresip) registers straight to it. No external PBX is needed, so the PBX fields below are optional.")
             else t("Выкл: шлюз регистрируется на внешнюю SIP-АТС. Заполни PBX host, user и password ниже.",
                 "Off: this gateway registers to an external PBX / SIP server. Fill in PBX host, user and password below.")
@@ -1198,6 +1221,8 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
                     server = server, port = port.toIntOrNull() ?: transport.defaultPort, username = user, password = password,
                     inboundTarget = target, humanHandoffTarget = humanHandoffTarget, allowedPrefixes = prefixes, domain = domain,
                     sipStack = stack, sipTransport = transport.id, srtp = srtp.id, busyPolicy = busy,
+                    directOutboundSipEnabled = directOutboundSipEnabled,
+                    directOutboundSipUri = directOutboundSipUri,
                 ),
             )
         }) { Text(t("Сохранить и применить", "Save & apply")) }

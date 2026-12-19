@@ -19,7 +19,7 @@ class SipShutdownTest {
             val ready = CountDownLatch(1)
             val thread = AtomicReference<Thread>()
             ua.addStatusListener { _, status ->
-                if (status.detail == "registering") { thread.set(Thread.currentThread()); ready.countDown() }
+                if (status.detail == "SIP_REGISTERING") { thread.set(Thread.currentThread()); ready.countDown() }
             }
             try {
                 ua.start()

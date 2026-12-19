@@ -52,6 +52,11 @@ data class SipConfig(
     val registrarPassword: String = "",
     /** Server mode: realm advertised in the auth challenge. */
     val registrarRealm: String = "voice-sip-agent",
+    /**
+     * When set, operate as a direct outbound SIP trunk client: resolve this SIP URI and send
+     * per-call INVITEs to it without sending REGISTER. The built-in stack supports UDP/RTP only.
+     */
+    val directOutboundUri: String? = null,
 )
 
 /** Minimal logging hook so the stack stays free of platform dependencies. */

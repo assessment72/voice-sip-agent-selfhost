@@ -54,6 +54,10 @@ data class GatewaySettings(
     val callAccess: Int = CallAccess.AUTO,
     /** Which SIP implementation backs the PBX side. */
     val sipStack: SipStack = SipStack.BUILTIN,
+    /** Use a direct SIP INVITE to [directOutboundSipUri]; do not REGISTER to that destination. */
+    val directOutboundSipEnabled: Boolean = false,
+    /** Full Cloudonix (or other trunk) destination URI, e.g. sip:<configured-user>@<host>:5060. */
+    val directOutboundSipUri: String = "",
     /**
      * Device-in-itself mode: this phone hosts the SIP registrar. A softphone (e.g. baresip
      * in the field) registers directly to it; no external PBX/server is involved. When on,
@@ -146,8 +150,13 @@ data class GatewaySettings(
     /** Optional API token, encrypted with Android Keystore. */
     val whatsappToken: String = "",
 ) {
-    val sipConfigured: Boolean get() =
-        serverMode || (server.isNotBlank() && username.isNotBlank() && password.isNotEmpty())
+    val sipConfigured: Boolean get() = when {
+        directOutboundSipEnabled -> runCatching {
+            io.github.sparkcyf.voicesipagent.sip.DirectSipTarget.parse(directOutboundSipUri)
+        }.isSuccess && (password.isBlank() || username.isNotBlank()) && localSipPort in 1..65535
+        serverMode -> localSipPort in 1..65535 && registrarLeaseSec in 30..86_400
+        else -> server.isNotBlank() && port in 1..65535 && username.isNotBlank() && password.isNotBlank()
+    }
 
     override fun toString() =
         "GatewaySettings(takeover=$takeover muteEarpiece=$muteEarpiece stack=$sipStack serverMode=$serverMode server=$server:$port/$sipTransport srtp=$srtp user=$username target=$inboundTarget)"
@@ -196,6 +205,8 @@ class SettingsStore(context: Context) {
         audioMethod = prefs.getInt("audio_method", AudioMethod.AUTO).takeIf { it in 0..2 } ?: AudioMethod.AUTO,
         callAccess = prefs.getInt("call_access", CallAccess.AUTO).takeIf { it in 0..2 } ?: CallAccess.AUTO,
         sipStack = SipStack.of(prefs.getString("sip_stack", null)) ?: SipStack.BUILTIN,
+        directOutboundSipEnabled = prefs.getBoolean("direct_outbound_sip_enabled", false),
+        directOutboundSipUri = prefs.getString("direct_outbound_sip_uri", "")!!,
         serverMode = prefs.getBoolean("server_mode", true),
         controlBridgeUrl = prefs.getString("control_bridge_url", "")!!,
         controlBridgeDeviceId = prefs.getString("control_bridge_device_id", "")!!,
@@ -279,6 +290,8 @@ class SettingsStore(context: Context) {
             .putInt("audio_method", s.audioMethod)
             .putInt("call_access", s.callAccess)
             .putString("sip_stack", s.sipStack.id)
+            .putBoolean("direct_outbound_sip_enabled", s.directOutboundSipEnabled)
+            .putString("direct_outbound_sip_uri", s.directOutboundSipUri.trim())
             .putBoolean("server_mode", s.serverMode)
             .putString("control_bridge_url", s.controlBridgeUrl.trim())
             .putString("control_bridge_device_id", s.controlBridgeDeviceId.trim())

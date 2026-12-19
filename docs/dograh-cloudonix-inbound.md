@@ -1,6 +1,6 @@
 # Dograh + Cloudonix inbound SIM bridge
 
-Status: integration design and repository audit only. This document does not claim that a live Cloudonix call has been established.
+Status: direct-outbound SIP trunk code and simulated peer tests are implemented on the requested branch. No live Cloudonix, carrier-audio, or Dograh call is claimed by this document.
 
 ## Target call flow
 
@@ -20,7 +20,7 @@ Telegram remains control/notification only; it is not in the media path. This de
 
 ## Repository audit at the starting revision
 
-Audited starting commit: `57a4fe903fd3e5bbf36a6898321cf5fbc8fa433c` (the requested abbreviated revision resolves to this full SHA).
+Requested branch verified before changes: `feature/dograh-cloudonix-inbound` at `4503941362f95bfcf54412a14ea8abc638996b01` (`Add telephony sessions and Dograh adapter`, 2026-12-17). The `57a4fe903fd3e5bbf36a6898321cf5fbc8fa433c` SHA cited by an earlier audit in this document is historical and was not the base revision used here.
 
 Findings:
 
@@ -32,33 +32,42 @@ Findings:
 6. A Cloudonix inbound SIP hostname is an inbound SIP destination for a remote SIP sender; it must not be assumed to be a registrar that accepts a REGISTER with arbitrary username/password.
 7. Cloudonix inbound trunk source matching, DNID routing, and the Dograh Voice Application/webhook must be configured on the Cloudonix/Dograh side. A mobile carrier's changing/NATed egress address may prevent source-IP matching or direct SIP/RTP reachability.
 
-## Required implementation work
+## Direct-outbound implementation in this revision
 
-### Phase A — SIP direct-outbound capability (JVM-testable)
+- Android SIP settings now have an independent **Direct outbound SIP trunk (INVITE without REGISTER)** switch and full destination URI. Existing local-registrar and external-registrar settings remain available and are retained when the switch is off.
+- The active built-in Kotlin engine parses the configured destination, resolves its host, and originates an INVITE to that host/port without sending REGISTER. It handles provisional/final responses, 401/407 Digest challenges when credentials are supplied, SDP negotiation for PCMU/PCMA, ACK/CANCEL/BYE, and per-call RTP cleanup through the existing `CallBridge` media ports.
+- The runtime gives direct trunk mode precedence over the saved local registrar/Gemini selection for the cellular-to-SIP side. The cellular leg is not answered by the bridge until the SIP leg connects. A failed trunk attempt is surfaced as a SIP failure and tears down the pending leg rather than claiming a successful bridge.
+- `DNS_RESOLVED`, `SIP_REGISTERING`, `SIP_REGISTERED`, `SIP_INVITE_SENT`, `SIP_CALL_ESTABLISHED`, and `SIP_FAILED` are surfaced in endpoint status. `bridge listening` explicitly means only that local handlers were installed; it is not evidence of a SIP dialog or media.
+- The `PJSUA2` selection is no longer silently run on the Built-in engine. This repository build does not include the `:sip-pjsua2` module or generated native bindings, so selecting PJSUA2 now fails closed with a diagnostic instead of misreporting the active stack.
+- The direct implementation intentionally supports only `sip:` over UDP, plain RTP, and G.711. `sips:`, TCP/TLS, SRTP, STUN/ICE/TURN, and NAT/media relay behavior are not enabled or claimed. Although RTP is cross-connected by the existing bridge after both legs provide media, successful audio through carrier-grade NAT is not established by unit tests.
+- The Dograh Control Bridge adapter remains a separate outbound REST integration. It is not the Cloudonix inbound webhook and is not inserted into the SIP audio path. The caller's intended path remains Voicx SIP INVITE → Cloudonix routing → Dograh Voice Application.
 
-- Add an explicit SIP transport mode for a direct outbound trunk URI, separate from both built-in registrar mode and registrar-client mode.
-- Parse and validate SIP/SIPS URIs (host, port, transport, user); reject malformed targets before call setup.
-- Route the INVITE to the URI's actual destination rather than the currently configured registrar address.
-- Preserve dialog correctness: Via/Contact, Record-Route/Route, ACK, CANCEL, BYE, provisional responses, digest challenge handling when the trunk challenges, and reliable cleanup.
-- Support the agreed media profile. Start with PCMU/PCMA (G.711) unless Cloudonix confirms another codec/profile. Do not claim SRTP until signaling/media negotiation is verified.
-- Add unit tests for URI parsing, request routing, auth challenge behavior, and call failure/cleanup.
+Unit tests use a loopback SIP peer to check URI validation, the absence of REGISTER, INVITE routing, Digest challenge retry, G.711 SDP acceptance, ACK/BYE cleanup, failure state, and existing shutdown behavior. They are protocol simulations, not a Cloudonix, carrier, Android audio, or Dograh live-call test.
 
-### Phase B — cellular-to-SIP call orchestration
+## Implementation status and remaining work
 
-- Keep the existing `CellularEndpoint` and its privileged audio capture path.
-- On an eligible incoming SIM call, answer/own the cellular leg only when the SIP trunk configuration is valid and the gateway is ready.
-- Originate a per-call SIP leg to the configured Cloudonix destination and bridge PCM/RTP in both directions.
-- Use unique call/session IDs; isolate concurrent call state; enforce bounded audio queues and explicit backpressure/drop metrics.
-- If SIP setup fails, apply a configured safe fallback (leave ringing/return to normal dialer or play a local failure message); never silently leave an answered caller with dead air.
-- On hangup, release both legs, audio leases, sockets, timers, and session state exactly once.
+### Phase A — SIP direct-outbound capability (implemented for the supported subset)
 
-### Phase C — Cloudonix and Dograh provisioning
+- [x] Add an explicit direct-outbound mode separate from both registrar modes.
+- [x] Validate the supported `sip:`/UDP URI subset and reject unsupported syntax/transports before dialing. `sips:` is intentionally not supported.
+- [x] Route the initial INVITE to the configured trunk host and handle SIP provisional/final responses, Digest challenge, G.711 SDP, ACK/CANCEL/BYE, and teardown in the built-in implementation.
+- [x] Add a loopback peer test for URI validation, no REGISTER, INVITE routing, Digest retry, SDP/ACK/BYE, rejection, and failure state.
+- [ ] Confirm the Cloudonix Request-URI, auth policy, codecs, and signaling/media route with provider configuration; peer tests do not establish interoperability.
 
-- Configure the Cloudonix inbound trunk so its source/host policy matches the actual SIP egress identity of Voicx (or a supported stable network egress).
-- Associate the inbound DNID/number with the correct Cloudonix Voice Application.
-- Ensure that Voice Application invokes Dograh's inbound endpoint and selects the intended inbound workflow.
-- Confirm the Cloudonix account's required authentication, transport, codecs, RTP address/port behavior, and caller-ID headers before adding credentials to the app.
-- Do not store API keys or SIP secrets in source control. Store secrets encrypted in Android Keystore and redact them from logs.
+### Phase B — cellular-to-SIP call orchestration (wired; live audio unverified)
+
+- [x] Keep the existing `CellularEndpoint` and bridge audio path. In direct mode it is selected as the SIP side even if saved Gemini/registrar options differ.
+- [x] Originate a per-call SIP leg; `CallBridge` answers the cellular leg only after the SIP leg connects, then connects the existing two-way media ports.
+- [x] On SIP failure, the bridge ends the pending session instead of reporting an established connection or silently leaving an answered leg. No additional fallback UX was introduced.
+- [x] Stop/cleanup remains delegated to the existing per-call bridge and SIP lifecycle.
+- [ ] On a real Android handset, verify capture/playback of both cellular directions, RTP reachability, and clean teardown in both hangup directions.
+
+### Phase C — Cloudonix and Dograh provisioning (provider configuration still required)
+
+- [ ] Configure Cloudonix source/host policy to match a supported, reachable SIP egress identity.
+- [ ] Associate the correct DNID/number with the intended Cloudonix Voice Application and Dograh workflow.
+- [ ] Confirm auth, transport, codec, RTP relay/NAT, and caller-ID requirements before entering any credentials.
+- [x] Keep SIP secrets in the Android Keystore-backed settings path; do not commit secrets or expose them in logs.
 
 ## Existing Dograh / Cloudonix values supplied for setup
 
@@ -84,6 +93,8 @@ These values identify the Dograh/Cloudonix configuration shown by the user. They
 - [ ] Failed SIP setup does not strand an answered caller.
 - [ ] No secrets, raw audio, or personal caller data are written to public logs.
 
-## Current limitation / next coding gate
+## Current limitation / live-test gate
 
-The first code change must be the direct-outbound SIP trunk mode and its JVM tests. Before wiring it into the cellular call bridge, confirm from Cloudonix support/configuration whether the inbound SIP host accepts a direct INVITE from the phone's network egress and what source-IP policy, transport, codecs, and RTP reachability it requires. Do not configure the Cloudonix hostname as a registrar or enable the dormant PJSUA2 module as a shortcut.
+The code path for direct outbound SIP is present and wired to the cellular bridge, but it must not be described as a working Cloudonix/Dograh call until a real test succeeds. Before enabling it on a live SIM, Cloudonix must confirm the exact complete Request-URI (including whether a user/DNID is required), whether the SIP inbound hostname accepts direct INVITEs from the handset's actual carrier egress, source-IP policy, authentication (if any), transport, codec and RTP relay/NAT requirements. Configure the Cloudonix Voice Application to invoke the intended Dograh workflow and verify the webhook there. Never use `7365` as a SIP user or DNID merely because it is the Configuration ID.
+
+The direct URI field accepts only `sip:`/UDP and requires a Cloudonix-confirmed full URI. If the carrier path exposes an unroutable private SDP/RTP address, the built-in stack has no ICE/TURN or media relay to fix it; use a Cloudonix-supported RTP relay or another confirmed network path before production. No Cloudonix credentials or live-test evidence were available in this source audit, so end-to-end call setup and two-way audio remain unverified.

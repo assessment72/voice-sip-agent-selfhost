@@ -71,6 +71,8 @@ class SipUserAgent(
     private val authBanLogAt = HashMap<String, Long>()          // source IP -> last 'dropped (banned)' log time (log throttle)
 
     private val account get() = config.account
+    private val directTarget get() = config.directOutboundUri?.let(DirectSipTarget::parse)
+    internal val isDirectOutbound get() = config.directOutboundUri != null
     // Identity used when we originate (device-in-itself mode has no configured account).
     private val localUser get() = account.username.ifBlank { "gateway" }
     private val localDomain get() = account.domain.ifBlank { localIp }
@@ -97,9 +99,31 @@ class SipUserAgent(
         if (config.serverMode) {
             resolveLocal()
             log.info("server mode on $localIp:$localPort; waiting for a phone to register")
-            setStatus(false, "waiting for phone to register")
+            setStatus(false, "WAITING_FOR_PHONE_REGISTRATION")
+        } else if (isDirectOutbound) {
+            try {
+                resolve()
+                check(localIp != "0.0.0.0") { "no local route to direct SIP destination" }
+            } catch (e: Exception) {
+                log.warn("direct SIP DNS/route resolution failed", e)
+                transport.close()
+                started = false
+                setStatus(false, "SIP_FAILED (DNS/route resolution: ${e.message})")
+                return@post
+            }
+            log.info("direct outbound SIP trunk ready at $localIp:$localPort -> ${serverAddr.address.hostAddress}:${serverAddr.port}; no REGISTER sent")
+            setStatus(true, "DNS_RESOLVED (direct outbound; no active call)")
         } else {
-            resolve()
+            try {
+                resolve()
+            } catch (e: Exception) {
+                log.warn("SIP registrar DNS resolution failed", e)
+                transport.close()
+                started = false
+                setStatus(false, "SIP_FAILED (DNS resolution: ${e.message})")
+                return@post
+            }
+            setStatus(false, "DNS_RESOLVED")
             log.info("started on $localIp:$localPort -> ${account.server}:${account.port}")
             register()
         }
@@ -115,7 +139,7 @@ class SipUserAgent(
             calls.values.toList().forEach { it.hangup(HangupCause.NORMAL) }
             regRefresh?.cancel(false)
             peerExpiry?.cancel(false)
-            if (config.serverMode) done.countDown() else sendRegister(0, null) { done.countDown() }
+            if (config.serverMode || isDirectOutbound) done.countDown() else sendRegister(0, null) { done.countDown() }
         }
         done.await(timeoutMs, TimeUnit.MILLISECONDS)
         post {
@@ -131,7 +155,7 @@ class SipUserAgent(
         if (!started || stopping) return@post
         if (config.serverMode) { resolveLocal(); return@post }  // the phone re-registers itself
         resolve()
-        register()
+        if (isDirectOutbound) setStatus(true, "DNS_RESOLVED (direct outbound; no active call)") else register()
     }
 
     override fun setIncomingCallHandler(handler: IncomingCallHandler?) {
@@ -176,7 +200,7 @@ class SipUserAgent(
     private fun register() {
         regRefresh?.cancel(false)
         regAuthAttempts = 0
-        setStatus(false, "registering")
+        setStatus(false, "SIP_REGISTERING")
         sendRegister(config.registerExpiresSec, null)
     }
 
@@ -213,7 +237,7 @@ class SipUserAgent(
                     regAuthAttempts = 0
                     if (expires == 0) return@sendClient
                     val granted = grantedExpires(r) ?: expires
-                    setStatus(true, "registered ($granted s)")
+                    setStatus(true, "SIP_REGISTERED (expires=$granted s)")
                     log.info("registered as ${account.username}, expires=$granted")
                     val refreshIn = maxOf(granted.toLong() * 1000 * 85 / 100, minOf(granted.toLong() * 1000 - 5000, 30_000))
                     regRefresh = schedule(maxOf(refreshIn, 5_000)) { register() }
@@ -237,7 +261,7 @@ class SipUserAgent(
 
     private fun registerFailed(why: String) {
         log.warn("registration failed: $why; retrying in 30 s")
-        setStatus(false, "registration failed: $why")
+        setStatus(false, "SIP_FAILED (registration: $why)")
         regRefresh = schedule(30_000) { register() }
     }
 
@@ -518,7 +542,7 @@ class SipUserAgent(
         if (deregister) {
             peerExpiry?.cancel(false)
             peerAor = null; peerContactUri = null
-            setStatus(false, "phone unregistered")
+            setStatus(false, "WAITING_FOR_PHONE_REGISTRATION")
             log.info("phone unregistered (${redactNumber(aorUser)})")
         } else {
             val cUser = contactNa?.let { SipUri.parse(it.uri)?.user } ?: aorUser ?: "phone"
@@ -530,10 +554,10 @@ class SipUserAgent(
             val holdMs = granted.toLong() * 2 * 1000 + 30_000
             peerExpiry = schedule(holdMs) {
                 peerAor = null; peerContactUri = null
-                setStatus(false, "phone registration expired")
+                setStatus(false, "SIP_FAILED (phone registration expired)")
                 log.info("phone registration expired (no refresh for ${holdMs / 1000}s)")
             }
-            setStatus(true, "phone registered: ${redactNumber(aorUser)}")
+            setStatus(true, "SIP_REGISTERED (phone ${redactNumber(aorUser)})")
             log.info("phone registered: $aorUser @ ${from.address.hostAddress}:${from.port} lease=${granted}s hold=${holdMs / 1000}s")
         }
         val resp = buildResponse(req, 200, toTag = newTag())
@@ -573,6 +597,28 @@ class SipUserAgent(
 
     /** Fire-and-forget (ACK for 2xx). */
     internal fun sendRaw(req: SipRequest) = transport.send(req, serverAddr)
+
+    internal fun reportCallState(detail: String) {
+        post {
+            val ready = if (isDirectOutbound) !detail.startsWith("SIP_FAILED") else status.ready
+            setStatus(ready, detail)
+        }
+    }
+
+    internal fun directUriForTarget(target: String): String {
+        val base = directTarget ?: throw IllegalStateException("direct outbound URI is not configured")
+        val raw = target.trim()
+        val requested = if (raw.startsWith("sip:", ignoreCase = true) || raw.startsWith("sips:", ignoreCase = true)) {
+            DirectSipTarget.parse(raw)
+        } else {
+            require(raw.isNotBlank() && raw.matches(Regex("^[A-Za-z0-9+_.!~*'()%+-]+$"))) { "invalid SIP target" }
+            DirectSipTarget.parse("sip:$raw@${base.host}:${base.port};transport=udp")
+        }
+        require(requested.host.equals(base.host, ignoreCase = true) && requested.port == base.port) {
+            "direct trunk target must use the configured SIP host and port"
+        }
+        return requested.uri
+    }
 
     internal fun removeClientTx(tx: ClientTransaction) {
         if (clientTxs[tx.key] === tx) clientTxs.remove(tx.key)
@@ -644,8 +690,9 @@ class SipUserAgent(
     private fun hex(bytes: Int) = ByteArray(bytes).also(random::nextBytes).joinToString("") { "%02x".format(it) }
 
     private fun resolve() {
-        val server = InetAddress.getByName(account.server)
-        serverAddr = InetSocketAddress(server, account.port)
+        val target = directTarget
+        val server = InetAddress.getByName((target?.host ?: account.server).removePrefix("[").removeSuffix("]"))
+        serverAddr = InetSocketAddress(server, target?.port ?: account.port)
         localIp = (localAddressProvider?.invoke(server) ?: routeTo(server))?.hostAddress ?: "0.0.0.0"
     }
 

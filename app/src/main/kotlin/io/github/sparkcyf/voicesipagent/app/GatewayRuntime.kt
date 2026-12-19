@@ -30,6 +30,7 @@ import io.github.sparkcyf.voicesipagent.privileged.ShizukuConnector
 import io.github.sparkcyf.voicesipagent.sip.SipAccount
 import io.github.sparkcyf.voicesipagent.sip.SipConfig
 import io.github.sparkcyf.voicesipagent.sip.SipLog
+import io.github.sparkcyf.voicesipagent.sip.DirectSipTarget
 import io.github.sparkcyf.voicesipagent.sip.SipUserAgent
 import io.github.sparkcyf.voicesipagent.telephony.CellularEndpoint
 import io.github.sparkcyf.voicesipagent.telephony.CallSnapshot
@@ -744,10 +745,24 @@ class GatewayRuntime private constructor(context: Context) {
             _health.update { it.copy(sip = EndpointStatus(false, "takeover off")) }
             return
         }
-        if (!s.sipConfigured) {
-            _health.update { it.copy(sip = EndpointStatus(false, "not configured")) }
+        if (s.sipStack != SipStack.BUILTIN) {
+            val detail = "SIP_FAILED (PJSUA2 selected but not included in this app build; refusing silent Built-in fallback)"
+            AppLog.w(detail)
+            _health.update { it.copy(sip = EndpointStatus(false, detail)) }
             return
         }
+        if (!s.sipConfigured) {
+            val detail = if (s.directOutboundSipEnabled) "SIP_FAILED (missing or invalid direct SIP URI / auth pair)"
+                else "SIP_FAILED (incomplete SIP configuration)"
+            _health.update { it.copy(sip = EndpointStatus(false, detail)) }
+            return
+        }
+        val directTarget = if (s.directOutboundSipEnabled) runCatching {
+            DirectSipTarget.parse(s.directOutboundSipUri)
+        }.getOrElse { error ->
+            _health.update { it.copy(sip = EndpointStatus(false, "SIP_FAILED (invalid direct SIP URI: ${error.message})")) }
+            return
+        } else null
         val transport = SipTransport.of(s.sipTransport)
         val srtp = SrtpPolicy.of(s.srtp)
         if (srtp == null) {
@@ -756,7 +771,7 @@ class GatewayRuntime private constructor(context: Context) {
             return
         }
         if (transport == null || transport != SipTransport.UDP) {
-            AppLog.w("SIP transport '${s.sipTransport}' not supported by the built-in stack (UDP only)")
+            AppLog.w("SIP transport '${s.sipTransport}' not supported by the selected Built-in stack (UDP only)")
             _health.update { it.copy(sip = EndpointStatus(false, "transport ${s.sipTransport} unsupported (UDP only)")) }
             return
         }
@@ -764,17 +779,18 @@ class GatewayRuntime private constructor(context: Context) {
             val ep: CallEndpoint = SipUserAgent(
                 SipConfig(
                     account = SipAccount(
-                        server = s.server,
-                        port = s.port,
-                        username = s.username,
+                        server = directTarget?.host ?: s.server,
+                        port = directTarget?.port ?: s.port,
+                        username = s.username.ifBlank { if (directTarget != null) "gateway" else "" },
                         password = s.password,
-                        domain = s.domain.ifBlank { s.server },
+                        domain = directTarget?.host ?: s.domain.ifBlank { s.server },
                         displayName = "gateway",
                     ),
                     localPort = s.localSipPort,
-                    serverMode = s.serverMode,
+                    serverMode = s.serverMode && directTarget == null,
                     registrarLeaseSec = s.registrarLeaseSec,
                     registrarPassword = s.registrarPassword,
+                    directOutboundUri = directTarget?.uri,
                 ),
                 sipLog,
             ).also { ua ->
@@ -783,10 +799,10 @@ class GatewayRuntime private constructor(context: Context) {
             }
             sip = ep
             _health.update { it.copy(sip = ep.status) }
-            AppLog.i("SIP stack: built-in${if (s.serverMode) " (server mode)" else ""}")
+            AppLog.i("SIP stack active: builtin${if (directTarget != null) " direct-outbound (REGISTER disabled)" else if (s.serverMode) " server registrar" else " registrar client"}")
         } catch (e: Throwable) {
             AppLog.w("SIP start failed", e)
-            _health.update { it.copy(sip = EndpointStatus(false, "start failed: ${e.message}")) }
+            _health.update { it.copy(sip = EndpointStatus(false, "SIP_FAILED (start: ${e.message})")) }
         }
     }
 
@@ -850,6 +866,7 @@ class GatewayRuntime private constructor(context: Context) {
         }
         val loopback = _health.value.loopbackTest
         val sideB: CallEndpoint? = when {
+            s.directOutboundSipEnabled -> sip
             loopback -> EchoEndpoint(format = audioFormat()).also { echo = it }
             settings.voicemailEnabled -> newVoicemail().also { voicemail = it }
             settings.aiAutoAnswer -> gemini
@@ -863,6 +880,8 @@ class GatewayRuntime private constructor(context: Context) {
         // In server mode the SIP side dials whichever phone is registered, so the target only has
         // to be non-empty; "phone" is a readable placeholder when no DID/username is configured.
         val inboundTarget = s.inboundTarget.ifBlank {
+            if (s.directOutboundSipEnabled) s.directOutboundSipUri
+            else
             s.username.ifBlank { if (s.voicemailEnabled) "voicemail" else if (s.aiAutoAnswer) "gemini" else if (s.serverMode) "phone" else "" }
         }
         val b = CallBridge(
@@ -911,7 +930,7 @@ class GatewayRuntime private constructor(context: Context) {
         }
         bridge = b
         b.start()
-        AppLog.i("bridge ready: cellular <-> ${sideB.name}")
+        AppLog.i("bridge listening: cellular <-> ${sideB.name}; SIP state=${_health.value.sip.detail}; this is not evidence of an established SIP call")
     }
 
     private fun newVoicemail() = VoicemailEndpoint(
@@ -2277,7 +2296,7 @@ class GatewayRuntime private constructor(context: Context) {
                 "keepDefaultDialer=${settings.keepDefaultDialer} muteEarpiece=${settings.muteEarpiece}")
             appendLine("shizuku=${h.shizuku} (${h.shizukuDetail})")
             appendLine("privileged=${h.privileged} ${h.privilegedDetail}")
-            appendLine("sip=${h.sip.detail} ready=${h.sip.ready} stack=builtin " +
+            appendLine("sip=${h.sip.detail} ready=${h.sip.ready} selectedStack=${settings.sipStack.id} activeStack=${if (sip is SipUserAgent) "builtin" else "none"} " +
                 "transport=${settings.sipTransport} srtp=${settings.srtp} debugLog=${settings.sipDebugLog}")
             appendLine("cellular=${cellular.status.detail} inCallServiceBound=${CellularEndpoint.isInCallServiceBound} " +
                 "service=${CellularEndpoint.boundServiceDescription ?: "none"}")

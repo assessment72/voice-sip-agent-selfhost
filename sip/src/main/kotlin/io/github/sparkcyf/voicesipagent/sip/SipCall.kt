@@ -59,6 +59,7 @@ internal class SipCall(
     private val sdpSessionId = ua.newSdpSessionId()
     private var sdpVersion = 0L
     private var finished = false
+    private var sipFailed = false
 
     // ------------------------------------------------------------ CallLeg API (any thread)
 
@@ -87,6 +88,17 @@ internal class SipCall(
             val fromUser = caller.number ?: "gateway"
             localUri = NameAddr(display, "sip:$fromUser@${ua.selfDomain}")
             remoteUri = NameAddr(null, ua.serverPeerUri() ?: "sip:$target@${ua.selfDomain}")
+        } else if (ua.isDirectOutbound) {
+            localUri = NameAddr(display, ua.aor)
+            try {
+                remoteUri = NameAddr(null, ua.directUriForTarget(target))
+            } catch (e: Exception) {
+                log.warn("call $id rejected: invalid direct SIP target", e)
+                failSip("SIP_FAILED (invalid direct SIP target)")
+                end(HangupCause.NOT_FOUND)
+                finish()
+                return
+            }
         } else {
             localUri = NameAddr(display, ua.aor)
             remoteUri = NameAddr(null, "sip:$target@${acct.domain}")
@@ -128,12 +140,14 @@ internal class SipCall(
         req.body = localSdp(config.codecs.map { it.payloadType to it }, Sdp.DEFAULT_TE_PT, "sendrecv").toByteArray()
         req.headers.remove("Accept")
         inviteReq = req
+        ua.reportCallState("SIP_INVITE_SENT")
         inviteTx = ua.sendClient(req) { r -> onInviteResponse(req, r) }
     }
 
     private fun onInviteResponse(req: SipRequest, r: SipResponse?) {
         if (req !== inviteReq) return
         if (r == null) {
+            failSip("SIP_FAILED (INVITE timeout)")
             end(HangupCause.NETWORK_ERROR)
             finish()
             return
@@ -158,6 +172,7 @@ internal class SipCall(
             val codec = answer?.firstSupportedCodec()
             if (answer == null || codec == null) {
                 log.warn("call $id: unusable SDP answer")
+                failSip("SIP_FAILED (invalid SDP answer)")
                 sendBye()
                 end(HangupCause.INTERNAL_ERROR)
                 return
@@ -165,6 +180,7 @@ internal class SipCall(
             ringTimer?.cancel(false)
             startMedia(paramsFor(answer, codec))
             log.info("call $id connected (${codec.name})")
+            ua.reportCallState("SIP_CALL_ESTABLISHED (${codec.name})")
             transition(LegState.CONNECTED)
             publishMedia(rtp)
             return
@@ -179,6 +195,7 @@ internal class SipCall(
         }
         setEndDetail(r.code, r.reason)
         log.info("call $id failed: ${r.code} ${r.reason}")
+        failSip("SIP_FAILED (${r.code} ${r.reason})")
         end(SipCodes.toCause(r.code))
         finish()
     }
@@ -391,6 +408,12 @@ internal class SipCall(
         stopMedia()
         rtpSocket?.close()
         ua.removeCall(this)
+        if (ua.isDirectOutbound && !sipFailed) ua.reportCallState("DNS_RESOLVED (direct outbound; no active call)")
+    }
+
+    private fun failSip(detail: String) {
+        sipFailed = true
+        ua.reportCallState(detail)
     }
 
     fun checkRtpTimeout(now: Long) {
