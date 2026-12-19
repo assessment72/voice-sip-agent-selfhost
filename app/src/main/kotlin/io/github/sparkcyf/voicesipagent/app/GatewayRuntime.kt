@@ -2296,7 +2296,10 @@ class GatewayRuntime private constructor(context: Context) {
                 "keepDefaultDialer=${settings.keepDefaultDialer} muteEarpiece=${settings.muteEarpiece}")
             appendLine("shizuku=${h.shizuku} (${h.shizukuDetail})")
             appendLine("privileged=${h.privileged} ${h.privilegedDetail}")
+            val directUriConfigured = runCatching { DirectSipTarget.parse(settings.directOutboundSipUri) }.isSuccess
             appendLine("sip=${h.sip.detail} ready=${h.sip.ready} selectedStack=${settings.sipStack.id} activeStack=${if (sip is SipUserAgent) "builtin" else "none"} " +
+                "directOutbound=${settings.directOutboundSipEnabled} directUriConfigured=$directUriConfigured " +
+                "legacyServerConfigured=${settings.server.isNotBlank()} sipConfigured=${settings.sipConfigured} " +
                 "transport=${settings.sipTransport} srtp=${settings.srtp} debugLog=${settings.sipDebugLog}")
             appendLine("cellular=${cellular.status.detail} inCallServiceBound=${CellularEndpoint.isInCallServiceBound} " +
                 "service=${CellularEndpoint.boundServiceDescription ?: "none"}")

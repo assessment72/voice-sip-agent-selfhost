@@ -34,4 +34,17 @@ class GatewaySettingsSipConfigurationTest {
         assertTrue(GatewaySettings(serverMode = true).sipConfigured)
         assertFalse(GatewaySettings(serverMode = true, localSipPort = 65_536).sipConfigured)
     }
+
+    @Test fun diagnosticsReportDirectUriPresenceWithoutLoggingItsAddress() {
+        val settings = GatewaySettings(
+            directOutboundSipEnabled = true,
+            directOutboundSipUri = "sip:private-user@trunk-secret.example:5060",
+        )
+
+        val diagnostic = settings.toString()
+        assertTrue(diagnostic.contains("directOutboundSipEnabled=true"))
+        assertTrue(diagnostic.contains("directOutboundSipUriConfigured=true"))
+        assertFalse(diagnostic.contains("private-user"))
+        assertFalse(diagnostic.contains("trunk-secret.example"))
+    }
 }

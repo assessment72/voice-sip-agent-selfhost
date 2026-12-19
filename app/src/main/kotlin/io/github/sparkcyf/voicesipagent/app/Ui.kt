@@ -145,7 +145,15 @@ private val arabicUi = mapOf(
     "Enter the employee extension or SIP URI. The caller stays with Gemini until the employee answers; if unanswered, the AI call is restored." to "أدخل الرقم الداخلي للموظف أو SIP URI. يبقى العميل مع Gemini حتى يرد الموظف، وإذا لم يرد يعود الاتصال إلى Gemini.",
     "Built-in SIP server mode transfers to the single registered softphone. Use external PBX mode to reach distinct employee extensions." to "في وضع خادم SIP المدمج، يتم التحويل إلى تطبيق الاتصال الوحيد المسجّل. للوصول إلى أرقام داخلية مختلفة للموظفين، استخدم وضع مقسم SIP الخارجي.",
     "Use external PBX mode to reach distinct employee extensions." to "للوصول إلى أرقام داخلية مختلفة للموظفين، استخدم وضع مقسم SIP الخارجي.",
-    "Allowed dial-out prefixes (comma separated, empty = any)" to "بادئات الأرقام المسموح الاتصال بها عبر الشريحة (افصل بفواصل، فارغ = جميع الأرقام)"
+    "Allowed dial-out prefixes (comma separated, empty = any)" to "بادئات الأرقام المسموح الاتصال بها عبر الشريحة (افصل بفواصل، فارغ = جميع الأرقام)",
+    "Direct outbound SIP trunk (INVITE without REGISTER)" to "مسار SIP مباشر صادر (INVITE دون REGISTER)",
+    "Full SIP trunk URI" to "عنوان SIP الكامل لمسار trunk",
+    "Voicx sends a per-call SIP INVITE to the full trunk URI. This is not a SIP registrar and does not use REGISTER. The built-in stack supports UDP/RTP and G.711 only; this path does not implement TLS/SRTP/NAT traversal." to "يرسل Voicx طلب SIP INVITE لكل مكالمة إلى عنوان trunk الكامل. هذا ليس مسجل SIP ولا يستخدم REGISTER. يدعم المحرك المدمج UDP/RTP وG.711 فقط، ولا يدعم هذا المسار TLS أو SRTP أو اجتياز NAT.",
+    "Enter the complete destination URI provided by Cloudonix (shape only: sip:<user>@<host>:5060). Do not assume Configuration ID is the SIP user or DNID. The host is not used as a registrar." to "أدخل عنوان الوجهة الكامل الذي زوّدك به Cloudonix (الشكل للتوضيح فقط: sip:<user>@<host>:5060). لا تفترض أن Configuration ID هو مستخدم SIP أو DNID. لا يُستخدم هذا العنوان كمسجل.",
+    "The direct URI is empty or invalid. The legacy PBX host is not copied automatically; enter the full Cloudonix-confirmed URI and select Save & apply." to "عنوان SIP المباشر فارغ أو غير صالح. لا يُنسخ عنوان PBX القديم تلقائيًا؛ أدخل العنوان الكامل الذي أكده Cloudonix ثم اختر حفظ وتطبيق.",
+    "Direct trunk mode takes precedence over the saved registrar choice; it will not send REGISTER to Cloudonix." to "لوضع trunk المباشر أولوية على اختيار المسجل المحفوظ؛ ولن يُرسل REGISTER إلى Cloudonix.",
+    "PJSUA2 is not bundled in this APK, so SIP will not start with this selection. Choose Built-in explicitly for the supported UDP/RTP/G.711 direct trunk, or install a build that includes PJSUA2. No automatic fallback occurs." to "محرك PJSUA2 غير مضمّن في ملف APK هذا، لذلك لن يبدأ SIP بهذا الاختيار. اختر Built-in صراحةً لمسار trunk المباشر المدعوم عبر UDP/RTP/G.711، أو ثبّت إصدارًا يضم PJSUA2. لا يحدث تحويل تلقائي.",
+    "Select Built-in for this trunk" to "اختيار Built-in لهذا المسار"
 )
 
 /** Pick the string for the current UI language. Safe to call anywhere. */

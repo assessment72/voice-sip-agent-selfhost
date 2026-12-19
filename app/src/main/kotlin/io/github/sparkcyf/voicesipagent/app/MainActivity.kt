@@ -1154,6 +1154,15 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
             Field(t("Полный SIP URI trunk", "Full SIP trunk URI"), directOutboundSipUri) { directOutboundSipUri = it }
             Text(t("Введите полный URI назначения, выданный Cloudonix (только пример формы: sip:<user>@<host>:5060). Не считайте Configuration ID именем пользователя или DNID. Host не используется как registrar.",
                 "Enter the complete destination URI provided by Cloudonix (shape only: sip:<user>@<host>:5060). Do not assume Configuration ID is the SIP user or DNID. The host is not used as a registrar."), style = MaterialTheme.typography.bodySmall)
+            val directUriValid = runCatching {
+                io.github.sparkcyf.voicesipagent.sip.DirectSipTarget.parse(directOutboundSipUri)
+            }.isSuccess
+            if (!directUriValid) Text(
+                t("Прямой URI пуст или неверен. Старый адрес PBX не копируется автоматически; вставьте полный URI, подтверждённый Cloudonix, затем нажмите «Сохранить и применить».",
+                    "The direct URI is empty or invalid. The legacy PBX host is not copied automatically; enter the full Cloudonix-confirmed URI and select Save & apply."),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         Toggle(t("Режим «устройство в себе» (встроенный SIP-сервер)", "Device-in-itself mode (built-in SIP server)"), serverMode, { serverMode = it }, info = "server_mode") {
             if (directOutboundSipEnabled) t("Режим Direct trunk имеет приоритет над сохранённым выбором registrar; REGISTER в Cloudonix не отправляется.",
@@ -1181,6 +1190,20 @@ private fun SettingsSection(rt: GatewayRuntime, group: SettingsGroup) {
             stack = it
             // The built-in stack is UDP only.
             if (it == SipStack.BUILTIN) transport = SipTransport.UDP
+        }
+        if (stack == SipStack.PJSUA2) {
+            Text(
+                t("PJSUA2 не включён в этот APK, поэтому SIP с таким выбором не запустится. Для Direct trunk через UDP/RTP/G.711 выберите Built-in вручную или установите APK с PJSUA2. Автоматического переключения нет.",
+                    "PJSUA2 is not bundled in this APK, so SIP will not start with this selection. Choose Built-in explicitly for the supported UDP/RTP/G.711 direct trunk, or install a build that includes PJSUA2. No automatic fallback occurs."),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (directOutboundSipEnabled) OutlinedButton(onClick = {
+                stack = SipStack.BUILTIN
+                transport = SipTransport.UDP
+            }) {
+                Text(t("Выбрать Built-in для этого trunk", "Select Built-in for this trunk"))
+            }
         }
         Choice(t("Транспорт", "Transport"), SipTransport.entries, transport, { it.id }, enabled = { !builtin || it == SipTransport.UDP }, info = "transport") {
             // Follow the default port when it was still the previous transport's default.

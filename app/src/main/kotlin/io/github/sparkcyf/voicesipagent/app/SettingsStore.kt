@@ -159,7 +159,10 @@ data class GatewaySettings(
     }
 
     override fun toString() =
-        "GatewaySettings(takeover=$takeover muteEarpiece=$muteEarpiece stack=$sipStack serverMode=$serverMode server=$server:$port/$sipTransport srtp=$srtp user=$username target=$inboundTarget)"
+        "GatewaySettings(takeover=$takeover muteEarpiece=$muteEarpiece stack=$sipStack serverMode=$serverMode " +
+            "server=$server:$port/$sipTransport directOutboundSipEnabled=$directOutboundSipEnabled " +
+            "directOutboundSipUriConfigured=${runCatching { io.github.sparkcyf.voicesipagent.sip.DirectSipTarget.parse(directOutboundSipUri) }.isSuccess} " +
+            "srtp=$srtp user=$username target=$inboundTarget)"
 }
 
 enum class SipStack(val id: String) {
