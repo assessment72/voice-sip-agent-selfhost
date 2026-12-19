@@ -17,6 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -31,12 +32,8 @@ class SipUserAgent(
 ) : CallEndpoint {
     override val name: String = "sip"
 
-    private val executor = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "sip-ua").apply { isDaemon = true } }
-        .apply {
-            removeOnCancelPolicy = true
-            executeExistingDelayedTasksAfterShutdownPolicy = false
-            continueExistingPeriodicTasksAfterShutdownPolicy = false
-        }
+    private val lifecycleLock = Any()
+    @Volatile private var executor = newExecutor()
     private val random = SecureRandom()
     internal lateinit var transport: SipTransport
     private lateinit var serverAddr: InetSocketAddress
@@ -90,7 +87,13 @@ class SipUserAgent(
 
     // ---------------------------------------------------------------- lifecycle
 
-    fun start() = post {
+    fun start() {
+        // stop() terminates the old scheduler so work cannot leak across generations.
+        // Recreate it before posting the next start task.
+        synchronized(lifecycleLock) {
+            if (executor.isShutdown) executor = newExecutor()
+        }
+        post {
         if (started) return@post
         started = true
         stopping = false
@@ -128,6 +131,7 @@ class SipUserAgent(
             register()
         }
         executor.scheduleWithFixedDelay({ checkMedia() }, 5, 5, TimeUnit.SECONDS)
+        }
     }
 
     /** Unregisters, hangs up all calls and releases sockets. Blocks up to [timeoutMs]. */
@@ -151,11 +155,21 @@ class SipUserAgent(
     }
 
     /** Call when the network changes: refreshes our address and re-registers. */
-    fun refreshRegistration() = post {
+    fun refreshRegistration() {
+        post {
         if (!started || stopping) return@post
-        if (config.serverMode) { resolveLocal(); return@post }  // the phone re-registers itself
-        resolve()
-        if (isDirectOutbound) setStatus(true, "DNS_RESOLVED (direct outbound; no active call)") else register()
+        try {
+            if (config.serverMode) { resolveLocal(); return@post }  // the phone re-registers itself
+            resolve()
+            if (isDirectOutbound) setStatus(true, "DNS_RESOLVED (direct outbound; no active call)") else register()
+        } catch (e: Exception) {
+            // A transient loss of the default route must not kill the SIP worker. Keep the
+            // endpoint observable as failed and retry on the same lifecycle generation.
+            log.warn("SIP network refresh failed; retrying", e)
+            setStatus(false, "SIP_FAILED (network refresh: ${e.message})")
+            if (!stopping) schedule(5_000) { refreshRegistration() }
+        }
+        }
     }
 
     override fun setIncomingCallHandler(handler: IncomingCallHandler?) {
@@ -569,24 +583,34 @@ class SipUserAgent(
     // ---------------------------------------------------------------- helpers used by SipCall
 
     internal fun post(block: () -> Unit) {
-        if (executor.isShutdown) return
-        executor.execute {
-            try {
-                block()
-            } catch (t: Throwable) {
-                log.warn("UA task failed", t)
+        val current = executor
+        if (current.isShutdown) return
+        try {
+            current.execute {
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    log.warn("UA task failed", t)
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            // stop() may win the race after the shutdown check. This is expected teardown.
         }
     }
 
     internal fun schedule(delayMs: Long, block: () -> Unit): ScheduledFuture<*> =
-        executor.schedule({
-            try {
-                block()
-            } catch (t: Throwable) {
-                log.warn("UA timer failed", t)
-            }
-        }, delayMs, TimeUnit.MILLISECONDS)
+        try {
+            executor.schedule({
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    log.warn("UA timer failed", t)
+                }
+            }, delayMs, TimeUnit.MILLISECONDS)
+        } catch (_: RejectedExecutionException) {
+            // Call teardown cancels handles after the scheduler may already be closed.
+            CancelledScheduledFuture
+        }
 
     internal fun sendClient(req: SipRequest, handler: (SipResponse?) -> Unit): ClientTransaction {
         val tx = ClientTransaction(this, req, serverAddr, handler)
@@ -715,6 +739,24 @@ class SipUserAgent(
     private fun checkMedia() {
         val now = System.currentTimeMillis()
         calls.values.toList().forEach { it.checkRtpTimeout(now) }
+    }
+
+    private fun newExecutor(): ScheduledThreadPoolExecutor = ScheduledThreadPoolExecutor(1) { r ->
+        Thread(r, "sip-ua").apply { isDaemon = true }
+    }.apply {
+        removeOnCancelPolicy = true
+        executeExistingDelayedTasksAfterShutdownPolicy = false
+        continueExistingPeriodicTasksAfterShutdownPolicy = false
+    }
+
+    private object CancelledScheduledFuture : ScheduledFuture<Any?> {
+        override fun getDelay(unit: TimeUnit): Long = 0L
+        override fun compareTo(other: java.util.concurrent.Delayed): Int = -1
+        override fun cancel(mayInterruptIfRunning: Boolean): Boolean = false
+        override fun isCancelled(): Boolean = true
+        override fun isDone(): Boolean = true
+        override fun get(): Any? = null
+        override fun get(timeout: Long, unit: TimeUnit): Any? = null
     }
 
     companion object {
